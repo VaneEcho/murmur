@@ -39,7 +39,7 @@ _root = os.path.join(os.path.dirname(__file__), "..")
 templates = Jinja2Templates(directory=os.path.join(_root, "frontend", "templates"))
 app.mount("/static", StaticFiles(directory=os.path.join(_root, "frontend", "static")), name="static")
 
-MISSING_WINDOW_DAYS = 14
+MISSING_WINDOW_DAYS = 30
 WEEKDAYS = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
 
 # asyncio.create_task 的任务必须保持引用，否则可能被垃圾回收中途杀掉
