@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh">
+<html lang="zh" data-today="{{ today }}">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -29,12 +29,14 @@
   .ops button:disabled { opacity: 0.5; cursor: default; }
   #status { width: 100%; max-width: 640px; color: #999; font-size: 0.9rem; margin-top: 20px; text-align: center; }
   .edit-help { color: #666; font-size: .85rem; margin: 5px 0; }
-  dialog { width: min(92vw, 420px); margin: auto; border: 0; border-radius: 12px; padding: 16px; box-shadow: 0 12px 40px #0003; }
+  dialog { width: min(92vw, 420px); max-height: calc(100dvh - 32px); margin: auto; border: 0; border-radius: 12px; padding: 16px; box-shadow: 0 12px 40px #0003; }
   dialog::backdrop { background: #0005; }
-  dialog label, dialog input { display: block; margin: 8px 0; font-size: 1rem; }
+  .move-date-label { display: block; margin: 8px 0; font-size: .9rem; color: #555; }
   #move-preview { max-height: 8rem; margin: 8px 0; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; color: #555; }
   #move-status { color: #a23429; font-size: .85rem; }
 </style>
+<link rel="stylesheet" href="/static/date-picker.css">
+<script src="/static/date-picker.js"></script>
 </head>
 <body>
 <h1>日记回看</h1>
@@ -46,15 +48,18 @@
     <h2 id="move-heading">移到另一天</h2>
     <p id="move-preview"></p>
     <p id="move-archive" class="edit-help" hidden>整篇移走后，原记录会在 Memos 中归档。</p>
-    <label>目标日期 <input type="date" id="move-date" required></label>
+    <span class="move-date-label">目标日期</span>
+    <murmur-date id="move-date" label="目标日期"></murmur-date>
     <p id="move-status" role="status"></p>
-    <div class="ops"><button type="button" class="cancel-btn" id="move-cancel">取消</button><button class="save-btn">确认移动</button></div>
+    <div class="ops"><button type="button" class="cancel-btn" id="move-cancel">取消</button><button class="save-btn" id="move-confirm" disabled>确认移动</button></div>
   </form>
 </dialog>
 <script>
 const list = document.getElementById('list');
 const historyStatus = document.getElementById('status');
 const moveDialog = document.getElementById('move-dialog');
+const moveDate = document.getElementById('move-date');
+const moveConfirm = document.getElementById('move-confirm');
 let moveSelection = null;
 
 function escapeHtml(s) { const el = document.createElement('span'); el.textContent = s || ''; return el.innerHTML; }
@@ -149,14 +154,22 @@ function prepareMove(button) {
   };
   document.getElementById('move-preview').textContent = fragment;
   document.getElementById('move-archive').hidden = !!(moveSelection.before + moveSelection.after).trim();
-  document.getElementById('move-date').value = '';
+  moveDate.value = '';
+  moveDate.close();
+  moveConfirm.disabled = true;
   document.getElementById('move-status').textContent = '';
   moveDialog.showModal();
 }
 
 document.getElementById('move-cancel').onclick = () => moveDialog.close();
+moveDate.addEventListener('change', () => {
+  const sameDay = moveDate.value === moveSelection?.source_date;
+  moveConfirm.disabled = !moveDate.value || sameDay;
+  document.getElementById('move-status').textContent = sameDay ? '请选择另一天' : '';
+});
 document.getElementById('move-form').onsubmit = async event => {
   event.preventDefault();
+  if (moveConfirm.disabled) return;
   const button = event.submitter;
   const status = document.getElementById('move-status');
   button.disabled = true;
@@ -164,7 +177,7 @@ document.getElementById('move-form').onsubmit = async event => {
   try {
     const resp = await fetch('/api/history/move', {
       method: 'POST', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({...moveSelection, target_date: document.getElementById('move-date').value}),
+      body: JSON.stringify({...moveSelection, target_date: moveDate.value}),
     });
     const data = await resp.json();
     if (!data.ok) throw new Error(data.error);

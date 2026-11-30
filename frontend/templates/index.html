@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh">
+<html lang="zh" data-today="{{ today }}">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -15,11 +15,9 @@
   h1 { font-size: 1.4rem; font-weight: 600; color: #1a1a1a; margin-bottom: 16px; }
   .card { background: white; border-radius: 16px; padding: 20px; width: 100%; max-width: 520px; box-shadow: 0 2px 12px rgba(0,0,0,0.07); }
   .field-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
-  .field-head label { margin-bottom: 0; }
+  .date-caption { font-size: .85rem; color: #555; }
   .weekday-badge { font-size: 0.8rem; color: #4a70c0; background: #edf2fc; padding: 2px 8px; border-radius: 6px; font-weight: 500; }
   label { display: block; font-size: 0.85rem; color: #555; margin-bottom: 6px; }
-  input[type="date"] { width: 100%; padding: 10px 12px; border: 1px solid #e0e0e0; border-radius: 10px; font-size: 16px; margin-bottom: 14px; outline: none; background: white; }
-  input[type="date"]:focus { border-color: #4f8ef7; }
   textarea { width: 100%; padding: 12px; border: 1px solid #e0e0e0; border-radius: 10px; font-size: 16px; resize: vertical; min-height: 160px; outline: none; line-height: 1.6; }
   textarea:focus { border-color: #4f8ef7; }
   button { width: 100%; margin-top: 14px; padding: 14px; background: #4f8ef7; color: white; border: none; border-radius: 12px; font-size: 1rem; font-weight: 600; cursor: pointer; }
@@ -51,7 +49,7 @@
   #date-inbox h2 { font-size: 1rem; margin-bottom: 8px; }
   .inbox-item { background: white; border-radius: 12px; padding: 12px; margin-bottom: 8px; }
   .inbox-item textarea { min-height: 76px; }
-  .inbox-item input[type="date"] { margin: 8px 0 0; }
+  .inbox-item murmur-date { margin: 8px 0 0; }
   .inbox-item summary { cursor: pointer; font-size: .85rem; color: #555; }
   .inbox-item .original { white-space: pre-wrap; overflow-wrap: anywhere; margin: 5px 0; font-size: .9rem; }
   .inbox-item .candidates { display: flex; flex-wrap: wrap; gap: 5px; margin: 6px 0; }
@@ -71,6 +69,8 @@
   .job.open .detail { display: block; }
   .job .del { cursor: pointer; color: #ccc; padding: 0 4px; }
 </style>
+<link rel="stylesheet" href="/static/date-picker.css">
+<script src="/static/date-picker.js"></script>
 </head>
 <body>
 <h1>Murmur</h1>
@@ -79,10 +79,10 @@
 <div id="draftbar"></div>
 <div class="card">
   <div class="field-head">
-    <label for="date">默认归档日期</label>
+    <span class="date-caption">默认归档日期</span>
     <span id="weekday-badge" class="weekday-badge"></span>
   </div>
-  <input type="date" id="date" value="{{ today }}" oninput="chooseDefault()">
+  <murmur-date id="date" label="默认归档日期" value="{{ today }}"></murmur-date>
   <label class="default-date"><input type="checkbox" id="use-default"> 没提日期的内容归到这天</label>
   <label for="content">内容</label>
   <textarea id="content" placeholder="可按想起来的顺序口述，讲到另一天时说出日期。"></textarea>
@@ -206,6 +206,7 @@ async function loadStatus() {
     if (request !== statusRequest) return;
     if (!data.ok) { bar.textContent = data.error || ''; return; }
     diaryToday = data.today;
+    document.documentElement.dataset.today = data.today;
     calendarDays = data.days;
     const missing = data.missing_days.filter(d => d !== data.today).length;
     const pastSkipped = calendarDays.filter(d => d.state === 'skipped' && d.date !== data.today).length;
@@ -365,14 +366,18 @@ async function loadInbox() {
       } else {
         next.innerHTML = `<textarea aria-label="待归档正文" required></textarea>
           <details><summary>原话</summary><div class="original">${escapeHtml(item.original)}</div></details>
-          <div class="candidates"></div><input aria-label="归档日期" type="date" required><button type="submit">确认归档</button>`;
+          <div class="candidates"></div><murmur-date label="归档日期"></murmur-date><button type="submit">确认归档</button>`;
         next.querySelector('textarea').value = item.text;
+        const picker = next.querySelector('murmur-date');
+        const submitButton = next.querySelector('[type="submit"]');
+        submitButton.disabled = true;
+        picker.onchange = () => { submitButton.disabled = !picker.value; };
         for (const value of item.candidates) {
           const button = document.createElement('button');
           button.type = 'button';
           button.className = 'candidate';
           button.textContent = value;
-          button.onclick = () => { next.querySelector('input').value = value; };
+          button.onclick = () => picker.select(value);
           next.querySelector('.candidates').append(button);
         }
         next.onsubmit = event => { event.preventDefault(); assignDate(next); };
@@ -386,11 +391,13 @@ async function loadInbox() {
 
 async function assignDate(form) {
   const button = form.querySelector('[type="submit"]');
+  const date = form.querySelector('murmur-date').value;
+  if (!date) return;
   button.disabled = true;
   try {
     const resp = await fetch(`/api/date-inbox/${form.dataset.id}/assign`, {
       method: 'POST', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({date: form.querySelector('input').value, text: form.querySelector('textarea').value}),
+      body: JSON.stringify({date, text: form.querySelector('textarea').value}),
     });
     const data = await resp.json();
     if (!data.ok) throw new Error(data.error);
@@ -409,6 +416,7 @@ loadStatus();
 loadDrafts();
 loadInbox();
 connectWs();
+document.getElementById('date').addEventListener('change', chooseDefault);
 updateDateWeekday();
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') loadStatus();

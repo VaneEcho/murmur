@@ -497,7 +497,7 @@ HISTORY_DAYS = 30
 
 @app.get("/history", response_class=HTMLResponse)
 async def history_page(request: Request):
-    return templates.TemplateResponse(request, "history.html")
+    return templates.TemplateResponse(request, "history.html", {"today": str(date_cls.today())})
 
 
 @app.get("/api/history")
