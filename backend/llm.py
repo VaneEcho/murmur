@@ -7,17 +7,17 @@ from datetime import date as date_cls
 
 LLM_TIMEOUT = 300  # 本地大模型推理可能很慢
 
-SPLIT_INSTRUCTION = """你是日记整理助手。今天是 {today}，本条记录的默认日期是 {default_date}。
+SPLIT_INSTRUCTION = """你是日记整理助手。用户提交时的日期是 {today}。{default_instruction}
 
 用户可能在一次口述中讲了多天的内容。请：
-1. 识别原文中提到的日期（如「6月8号」「昨天」「前天」「上周五」），把内容按所属日期拆分。口述可能跳回前几天再跳回来，按日期归组，同一天的内容只输出一个对象。相对日期（如「昨天」）以今天计算；没有明确属于其他日期的内容归入默认日期，拿不准就保留原文的日期说法。
+1. 根据口述确定每段日期。「昨天」「上周五」以提交时的日期计算。口述可能来回跳日，按所属日期归组，同一天保持口述顺序。如果日期拿不准（如「好像是上周三」「那天」且无明确指代），date 填 null，即使提供了默认日期。在 original 中逐字保留该段原话，在 candidates 中只列有原文依据的候选日期，无法推断就留空。彼此无关的待确认片段分别输出。
 2. 对每一天的内容，按用户的整理要求处理文字。text 中不要包含日期或星期的抬头（程序会自动添加）。
 3. 重要：text 内部每一件事独占一行，行与行之间用换行符分隔（JSON 字符串中写作 \\n）。绝不要把几件事挤成一段。只有一件事特别长时才在这件事内部换行。
 
 只输出一个 JSON 数组，不要任何其他内容。格式示例（注意 text 里用 \\n 分隔每件事）：
 [{{"date": "2026-06-03", "text": "上午开监测车去看了考场。\\n中午跟老李在平沙吃了麦当劳。\\n下午开会定了高考保障方案。"}}]
 
-按日期升序排列。"""
+待确认片段示例：{{"date": null, "text": "下午开了例会。", "original": "好像上周三下午开了例会", "candidates": ["2026-05-27"]}}。"""
 
 
 # base_root -> 是否支持 Ollama 原生接口（首次调用探测后缓存）
@@ -93,10 +93,14 @@ async def split_and_polish(
     model: str,
     glossary: str = "",
     think: bool = False,
+    use_default: bool = True,
+    submitted_on: str | None = None,
 ) -> list[dict]:
-    """整理口述内容并按日期拆分。返回 [{"date": "YYYY-MM-DD", "text": "..."}]。"""
-    system_prompt = SPLIT_INSTRUCTION.format(today=str(date_cls.today()), default_date=default_date)
-    user_prompt = _build_user_prompt(content, default_date, prompt_template, glossary)
+    """整理口述，给无法确定日期的片段保留原话与候选日期。"""
+    instruction = (f"用户指定 {default_date} 作为没有任何日期线索时的默认日期。" if use_default
+                   else "用户未指定默认日期。没有任何日期线索的片段也应当填 null。")
+    system_prompt = SPLIT_INSTRUCTION.format(today=submitted_on or str(date_cls.today()), default_instruction=instruction)
+    user_prompt = _build_user_prompt(content, default_date if use_default else "待确认", prompt_template, glossary)
     reply = await _chat(
         [{"role": "system", "content": system_prompt}, {"role": "user", "content": user_prompt}],
         url, api_key, model, think=think,
@@ -107,32 +111,44 @@ async def split_and_polish(
             raise ValueError("期望非空数组")
         entries = []
         for item in data:
-            d = item.get("date") or default_date
-            d = date_cls.fromisoformat(d).isoformat()
             text = (item.get("text") or "").strip()
             if not text:
                 raise ValueError("日记正文为空")
-            entries.append({"date": d, "text": text})
+            if item.get("date") is not None:
+                entries.append({"date": date_cls.fromisoformat(item["date"]).isoformat(), "text": text})
+                continue
+            candidates = []
+            for candidate in _clean_list(item.get("candidates")):
+                try:
+                    candidates.append(date_cls.fromisoformat(candidate).isoformat())
+                except ValueError:
+                    continue
+            original = (item.get("original") or "").strip()
+            entries.append({"date": None, "text": text, "original": original if original and original in content else content,
+                            "candidates": list(dict.fromkeys(candidates))[:5]})
     except (ValueError, AttributeError, TypeError) as e:
         raise ValueError("模型没有返回有效的按天日记") from e
-    return sorted(_merge_same_date(entries), key=lambda entry: entry["date"])
+    dated = _merge_same_date([entry for entry in entries if entry["date"]])
+    return sorted(dated, key=lambda entry: entry["date"]) + [entry for entry in entries if not entry["date"]]
 
 
-async def merge_rewrite(
-    old: str,
-    new: str,
-    date: str,
-    prompt_template: str,
-    url: str,
-    api_key: str,
-    model: str,
-    glossary: str = "",
-    think: bool = False,
-) -> str:
-    """把某天已有记录与新口述合并整理为一条，返回正文。"""
-    raw = f"这一天已有的记录：\n{old}\n\n新补充的口述内容：\n{new}\n\n请将两者合并整理为一条完整的记录。"
-    entries = await split_and_polish(raw, date, prompt_template, url, api_key, model, glossary, think=think)
-    return "\n\n".join(e["text"] for e in entries)
+async def order_day(content: str, url: str, api_key: str, model: str, think: bool) -> str:
+    lines = [line for line in content.splitlines() if line.strip()]
+    numbered = "\n".join(f"{i + 1}. {line}" for i, line in enumerate(lines))
+    prompt = ("将这一天的日记按明确提到的时间从早到晚排序，没时间线索的保留相对顺序。"
+              "不要改字或推断时间。只有内容完全相同的重复行才可以略去。"
+              "只返回由原始行号组成的 JSON 数组，例如 [2,1,3]。\n\n" + numbered)
+    try:
+        order = json.loads(_strip_fences(await _chat([{"role": "user", "content": prompt}],
+                                                    url, api_key, model, think)))
+        if not isinstance(order, list) or any(type(i) is not int or not 1 <= i <= len(lines) for i in order):
+            raise ValueError
+        ordered = [lines[i - 1] for i in dict.fromkeys(order)]
+        if set(ordered) != set(lines):
+            raise ValueError
+    except (ValueError, TypeError) as e:
+        raise ValueError("模型未返回完整的整理顺序，旧正文仍可编辑") from e
+    return "\n".join(ordered)
 
 
 CLASSIFY_INSTRUCTION = """你是笔记整理助手。下面是笔记软件里的一条旧记录，发布日期是 {created}（可能是后来补写的，这个日期不可信，但年份可以参考）。
@@ -216,5 +232,4 @@ async def classify_memo(
         }
     except (json.JSONDecodeError, AttributeError, TypeError):
         return {"type": "other", "entries": [], "tags": [], "terms": []}
-
 

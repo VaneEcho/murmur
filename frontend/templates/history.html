@@ -21,13 +21,19 @@
   .item .text { white-space: pre-wrap; word-break: break-word; color: #555; font-size: 0.9rem; line-height: 1.7; }
   textarea { width: 100%; padding: 10px; border: 1px solid #e0e0e0; border-radius: 8px; font-size: 16px; line-height: 1.6; min-height: 130px; resize: vertical; outline: none; }
   textarea:focus { border-color: #4f8ef7; }
-  .ops { display: flex; gap: 8px; margin-top: 8px; justify-content: flex-end; }
+  .ops { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; justify-content: flex-end; }
   .ops button { padding: 8px 18px; border: none; border-radius: 8px; font-size: 0.88rem; font-weight: 600; cursor: pointer; }
   .ops .edit-btn { background: #eef4ff; color: #3a6fd0; }
   .ops .save-btn { background: #4f8ef7; color: white; }
   .ops .cancel-btn { background: #f0f0f0; color: #777; }
   .ops button:disabled { opacity: 0.5; cursor: default; }
   #status { width: 100%; max-width: 640px; color: #999; font-size: 0.9rem; margin-top: 20px; text-align: center; }
+  .edit-help { color: #666; font-size: .85rem; margin: 5px 0; }
+  dialog { width: min(92vw, 420px); margin: auto; border: 0; border-radius: 12px; padding: 16px; box-shadow: 0 12px 40px #0003; }
+  dialog::backdrop { background: #0005; }
+  dialog label, dialog input { display: block; margin: 8px 0; font-size: 1rem; }
+  #move-preview { max-height: 8rem; margin: 8px 0; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; color: #555; }
+  #move-status { color: #a23429; font-size: .85rem; }
 </style>
 </head>
 <body>
@@ -35,9 +41,21 @@
 <div class="nav"><a href="/">← 返回</a></div>
 <div id="list"></div>
 <div id="status">加载中</div>
+<dialog id="move-dialog" aria-labelledby="move-heading">
+  <form id="move-form">
+    <h2 id="move-heading">移到另一天</h2>
+    <p id="move-preview"></p>
+    <p id="move-archive" class="edit-help" hidden>整篇移走后，原记录会在 Memos 中归档。</p>
+    <label>目标日期 <input type="date" id="move-date" required></label>
+    <p id="move-status" role="status"></p>
+    <div class="ops"><button type="button" class="cancel-btn" id="move-cancel">取消</button><button class="save-btn">确认移动</button></div>
+  </form>
+</dialog>
 <script>
 const list = document.getElementById('list');
-const status = document.getElementById('status');
+const historyStatus = document.getElementById('status');
+const moveDialog = document.getElementById('move-dialog');
+let moveSelection = null;
 
 function escapeHtml(s) { const el = document.createElement('span'); el.textContent = s || ''; return el.innerHTML; }
 
@@ -45,9 +63,9 @@ async function load() {
   try {
     const resp = await fetch('/api/history');
     const data = await resp.json();
-    if (!data.ok) { status.textContent = data.error; return; }
-    if (!data.items.length) { status.textContent = '最近 30 天没有日记'; return; }
-    status.style.display = 'none';
+    if (!data.ok) { historyStatus.hidden = false; historyStatus.textContent = data.error; return; }
+    historyStatus.hidden = !!data.items.length;
+    historyStatus.textContent = '最近 30 天没有日记';
     list.innerHTML = data.items.map(it => `
       <div class="item" data-name="${it.name}">
         <div class="head" onclick="this.parentElement.classList.toggle('open')">
@@ -67,7 +85,7 @@ async function load() {
       const el = document.querySelector(`.item[data-name="${it.name}"]`);
       if (el) el.dataset.date = it.date;
     });
-  } catch (e) { status.textContent = '加载失败：' + e.message; }
+  } catch (e) { historyStatus.hidden = false; historyStatus.textContent = '加载失败：' + e.message; }
 }
 
 function startEdit(btn, name) {
@@ -76,8 +94,11 @@ function startEdit(btn, name) {
   const view = body.querySelector('.text');
   const current = view.textContent;
   body.innerHTML = `
-    <textarea id="ta">${escapeHtml(current)}</textarea>
+    <textarea aria-label="日记正文"></textarea>
+    <div class="edit-help" role="status">选中正文的一段，就能移到另一天。</div>
     <div class="ops">
+      <button class="edit-btn" onclick="prepareMove(this)">移到另一天</button>
+      <button class="edit-btn" onclick="previewOrder(this)">按时间整理</button>
       <button class="cancel-btn" onclick="cancelEdit('${name}')">取消</button>
       <button class="save-btn" onclick="saveEdit(this, '${name}')">保存</button>
     </div>`;
@@ -96,8 +117,8 @@ function itemOpen(name) {
 
 async function saveEdit(btn, name) {
   const item = btn.closest('.item');
-  const text = item.querySelector('textarea').value.trim();
-  if (!text) { alert('内容为空'); return; }
+  const text = item.querySelector('textarea').value;
+  if (!text.trim()) { alert('内容为空'); return; }
   btn.disabled = true; btn.textContent = '保存中';
   try {
     const resp = await fetch('/api/history/update', {
@@ -112,6 +133,73 @@ async function saveEdit(btn, name) {
     alert('保存失败：' + e.message);
     btn.disabled = false; btn.textContent = '保存';
   }
+}
+
+function prepareMove(button) {
+  const item = button.closest('.item');
+  const editor = item.querySelector('textarea');
+  const help = item.querySelector('.edit-help');
+  if (editor.value !== editor.defaultValue) { help.textContent = '请先保存修改，再选择要移动的内容。'; return; }
+  const fragment = editor.value.slice(editor.selectionStart, editor.selectionEnd);
+  if (!fragment.trim()) { help.textContent = '请先在正文中选中要移动的一段。'; return; }
+  moveSelection = {
+    name: item.dataset.name, source_date: item.dataset.date,
+    before: editor.value.slice(0, editor.selectionStart), fragment,
+    after: editor.value.slice(editor.selectionEnd),
+  };
+  document.getElementById('move-preview').textContent = fragment;
+  document.getElementById('move-archive').hidden = !!(moveSelection.before + moveSelection.after).trim();
+  document.getElementById('move-date').value = '';
+  document.getElementById('move-status').textContent = '';
+  moveDialog.showModal();
+}
+
+document.getElementById('move-cancel').onclick = () => moveDialog.close();
+document.getElementById('move-form').onsubmit = async event => {
+  event.preventDefault();
+  const button = event.submitter;
+  const status = document.getElementById('move-status');
+  button.disabled = true;
+  status.textContent = '移动中…';
+  try {
+    const resp = await fetch('/api/history/move', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({...moveSelection, target_date: document.getElementById('move-date').value}),
+    });
+    const data = await resp.json();
+    if (!data.ok) throw new Error(data.error);
+    moveDialog.close();
+    await load();
+    historyStatus.hidden = false;
+    historyStatus.textContent = data.moved ? '已移动到所选日期' : '移动暂停，';
+    if (!data.moved) {
+      const link = document.createElement('a');
+      link.href = `/#job-${data.job_id}`;
+      link.textContent = '查看任务';
+      historyStatus.append(link);
+    }
+  } catch (e) { status.textContent = e.message; }
+  finally { button.disabled = false; }
+};
+
+async function previewOrder(button) {
+  const item = button.closest('.item');
+  const editor = item.querySelector('textarea');
+  const help = item.querySelector('.edit-help');
+  const submitted = editor.value;
+  button.disabled = true;
+  help.textContent = '正在生成排序预览…';
+  try {
+    const resp = await fetch('/api/history/order', {
+      method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({text: submitted}),
+    });
+    const data = await resp.json();
+    if (!data.ok) throw new Error(data.error);
+    if (editor.value !== submitted) { help.textContent = '正文有新改动，请重新生成排序。'; return; }
+    editor.value = data.text;
+    help.textContent = '这是排序预览。点保存后才会写回 Memos。';
+  } catch (e) { help.textContent = e.message; }
+  finally { button.disabled = false; }
 }
 
 load();

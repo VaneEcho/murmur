@@ -1,5 +1,9 @@
-.env
+.env*
+!.env.example
 data/
+*.db
+*.db-*
+*.sqlite*
 .venv/
 __pycache__/
 *.pyc

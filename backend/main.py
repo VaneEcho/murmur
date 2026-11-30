@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import re
+from calendar import monthrange
 from datetime import date as date_cls, timedelta
 from uuid import uuid4
 
@@ -19,11 +20,12 @@ from backend.db import (
     get_settings, save_settings,
     list_drafts, delete_draft,
     claim_job_retry, create_job, update_job, list_jobs, recover_stale_jobs, delete_job, save_failed_job_as_draft,
+    list_date_inbox, save_split_plan, set_date_skipped, skipped_dates, MoveInProgress,
     upsert_proposal, list_proposals, proposal_memo_names,
     set_proposal_status, get_proposal,
 )
-from backend.llm import split_and_polish, merge_rewrite, classify_memo, list_models
-from backend.memos import Memos, connect_memos, memo_date
+from backend.llm import split_and_polish, order_day, classify_memo, list_models
+from backend.memos import Memos, connect_memos, diary_date, memo_date
 from backend.ws import manager
 
 @asynccontextmanager
@@ -55,9 +57,11 @@ def _jobs_payload() -> dict:
     items = list_jobs()
     for it in items:
         it["result"] = json.loads(it["result"]) if it["result"] else []
-        plan = it.pop("plan")
-        entries = json.loads(plan)["entries"] if plan else []
+        plan = json.loads(it.pop("plan") or "{}")
+        entries = plan.get("entries", [])
         it["planned_dates"] = [entry["date"] for entry in entries]
+        it["waiting_for_date"] = plan.get("waiting_for_date", 0)
+        it["is_move"] = "move" in plan
         if it["retryable"]:
             it["unpublished"] = [{"date": entry["date"], "text": entry["text"]}
                                  for entry in entries[len(it["result"]):]]
@@ -148,19 +152,27 @@ def _with_header(polished: str, d: str, tag: str) -> str:
 
 def _strip_header(content: str, tag: str) -> str:
     """去掉 _with_header 加上的日期抬头和结尾标签，返回纯正文供编辑。"""
-    body = content.strip()
+    body = content.replace("\r\n", "\n").strip("\n")
     first, _, rest = body.partition("\n")
     if re.fullmatch(r"\d{4}-\d{2}-\d{2}\s+周[一二三四五六日天]", first.strip()):
-        body = rest.strip()
-    suffix = f"#{tag}"
-    if body.rstrip().endswith(suffix):
-        body = body.rstrip()[: -len(suffix)].rstrip()
+        body = rest.lstrip("\n")
+    before, _, last = body.rpartition("\n")
+    if last.strip() == f"#{tag}":
+        body = before.rstrip("\n")
     return body
+
+
+def _archive_plan(cfg: dict, entries: list[dict]) -> dict:
+    return {"url": cfg["memos_url"].rstrip("/"), "tag": cfg["diary_tag"], "entries": entries}
+
+
+def _calendar_scope(cfg: dict, owner: str) -> str:
+    return json.dumps([cfg["memos_url"].rstrip("/"), owner, cfg["diary_tag"]], ensure_ascii=False)
 
 
 @app.get("/", response_class=HTMLResponse)
 async def index(request: Request):
-    return templates.TemplateResponse("index.html", {"request": request, "today": str(date_cls.today())})
+    return templates.TemplateResponse(request, "index.html", {"today": str(date_cls.today())})
 
 
 @app.get("/settings", response_class=HTMLResponse)
@@ -201,39 +213,139 @@ async def save_settings_post(
 
 
 @app.get("/api/status")
-async def status():
+async def status(month: str | None = None):
     cfg = get_settings()
     if err := _config_error(cfg, needs_llm=False):
         return JSONResponse({"ok": False, "error": err}, status_code=400)
     today = date_cls.today()
     since = today - timedelta(days=MISSING_WINDOW_DAYS - 1)
+    until = today
+    if month is not None:
+        try:
+            since = date_cls.fromisoformat(f"{month}-01")
+            if since > today:
+                raise ValueError
+        except ValueError:
+            return JSONResponse({"ok": False, "error": "月份无效"}, status_code=400)
+        until = since.replace(day=monthrange(since.year, since.month)[1])
     try:
         async with connect_memos(cfg["memos_url"], cfg["memos_token"]) as memos:
-            latest, written = await memos.written_dates(cfg["diary_tag"], since, today)
+            latest, written = await memos.written_dates(cfg["diary_tag"], since, min(until, today))
+            skipped = skipped_dates(_calendar_scope(cfg, memos.owner), str(since))
     except Exception as e:
         return JSONResponse({"ok": False, "error": f"读取 Memos 失败：{e}"}, status_code=500)
 
-    missing = []
-    for i in range(MISSING_WINDOW_DAYS - 1, -1, -1):
-        d = today - timedelta(days=i)
-        if str(d) not in written:
-            missing.append(str(d))
+    days = []
+    for i in range((until - since).days + 1):
+        current = since + timedelta(days=i)
+        day = str(current)
+        state = "future" if current > today else "written" if day in written else "skipped" if day in skipped else "missing"
+        days.append({"date": day, "state": state, "skipped": day in skipped})
     return JSONResponse({
         "ok": True,
         "last_date": latest,
-        "missing_days": missing,
+        "missing_days": [day["date"] for day in days if day["state"] == "missing"],
+        "days": days,
         "today": str(today),
         "since": str(since),
     })
 
 
-async def run_job(job_id: int, content: str, ui_date: str, plan: dict | None = None, results: list | None = None):
+@app.put("/api/calendar/{day}")
+async def calendar_day(day: str, request: Request):
+    body = await request.json()
+    try:
+        parsed = date_cls.fromisoformat(day)
+        if parsed.isoformat() != day or parsed > date_cls.today() or type(body.get("skipped")) is not bool:
+            raise ValueError
+    except ValueError:
+        return JSONResponse({"ok": False, "error": "日期或状态无效"}, status_code=400)
+    cfg = get_settings()
+    if err := _config_error(cfg, needs_llm=False):
+        return JSONResponse({"ok": False, "error": err}, status_code=400)
+    try:
+        async with connect_memos(cfg["memos_url"], cfg["memos_token"]) as memos:
+            set_date_skipped(_calendar_scope(cfg, memos.owner), day, body["skipped"])
+    except Exception as e:
+        return JSONResponse({"ok": False, "error": str(e)}, status_code=502)
+    return {"ok": True}
+
+
+def _save_progress(job_id: int, results: list, plan: dict | None = None):
+    update_job(job_id, "processing", result=json.dumps(results, ensure_ascii=False),
+               plan=json.dumps(plan, ensure_ascii=False) if plan is not None else None)
+
+
+async def _publish_day(memos: Memos, job_id: int, plan: dict, entry: dict, results: list):
+    tag = plan["tag"]
+    day, text = entry["date"], entry["text"]
+    write = entry.get("write")
+    latest = await memos.get_memo(write["name"]) if write else None
+    if write is None or ("previous" not in write and latest is None):
+        matches = await memos.diaries_for_day(tag, day)
+        if len(matches) > 1:
+            raise ValueError(f"{day} 已有多条日记，请先在 Memos 中处理重复记录")
+        if matches:
+            existing = matches[0]
+            old = _strip_header(existing["content"], tag)
+            appended = f"{old}\n\n{text}" if old else text
+            write = {"name": existing["name"], "previous": existing["content"], "text": appended}
+            latest = await memos.get_memo(existing["name"])
+        elif write is None:
+            write = {"name": f"memos/{uuid4().hex}", "text": text}
+        entry["write"] = write
+        _save_progress(job_id, results, plan)
+
+    name = write["name"]
+    body = _with_header(write["text"], day, tag)
+    if "previous" in write:
+        if latest is None or latest.get("state") == "ARCHIVED" or latest["content"] not in (write["previous"], body):
+            raise ValueError(f"{day} 的日记已在 Memos 中改动，追加已暂停")
+        correct_day = day if memo_date(latest) != date_cls.fromisoformat(day) else None
+        if latest["content"] != body or correct_day:
+            await memos.update_memo(name, body, correct_day)
+        action = "appended"
+    else:
+        if latest is None:
+            await memos.create_memo(body, day, name.removeprefix("memos/"))
+        action = "created"
+    results.append({"date": day, "action": action, "text": text})
+    _save_progress(job_id, results)
+
+
+async def _move_diary(memos: Memos, job_id: int, plan: dict, results: list):
+    source = plan["move"]
+    name, remaining = source["name"], source["remaining"]
+    current = await memos.get_memo(name)
+    if results and current:
+        if remaining is None and current.get("state") == "ARCHIVED":
+            return
+        if remaining is not None and current["content"] == remaining:
+            return
+    if not current or current.get("state") == "ARCHIVED" or current["content"] != source["previous"]:
+        raise ValueError("原日期的日记已变动，请核对回看和目标日期。原记录未被覆盖")
+    if not results:
+        await _publish_day(memos, job_id, plan, plan["entries"][0], results)
+    entry = plan["entries"][0]
+    target = await memos.get_memo(entry["write"]["name"])
+    if not target or target.get("state") == "ARCHIVED" or entry["text"] not in target["content"]:
+        raise ValueError("目标日记已经变动，原记录仍保留，请先核对两天的内容")
+    current = await memos.get_memo(name)
+    if not current or current.get("state") == "ARCHIVED" or current["content"] != source["previous"]:
+        raise ValueError("片段已写入目标日期，原记录有变动，请核对原日期")
+    if remaining is None:
+        await memos.archive_memo(name)
+    else:
+        await memos.update_memo(name, remaining)
+
+
+async def run_job(job_id: int, content: str, ui_date: str, plan: dict | None = None, results: list | None = None,
+                  *, use_default: bool = True, submitted_on: str | None = None):
     """持久化每天的发布结果，重试时从第一项未完成的记录继续。"""
     results = results or []
     update_job(job_id, "processing", result=json.dumps(results, ensure_ascii=False))
     await notify_jobs()
     cfg = get_settings()
-    tag = cfg["diary_tag"]
     model = cfg.get("llm_model") or "gpt-4o-mini"
     llm_args = dict(
         prompt_template=cfg["prompt"], url=cfg["llm_url"],
@@ -242,75 +354,54 @@ async def run_job(job_id: int, content: str, ui_date: str, plan: dict | None = N
     )
     if plan is None:
         try:
-            entries = await split_and_polish(content=content, default_date=ui_date, **llm_args)
+            entries = await split_and_polish(content=content, default_date=ui_date, use_default=use_default,
+                                             submitted_on=submitted_on, **llm_args)
         except Exception as e:
             save_failed_job_as_draft(job_id, f"AI 整理失败：{e}（原文已转入草稿）")
             await notify_jobs()
-            return
-        plan = {"url": cfg["memos_url"].rstrip("/"), "tag": tag, "entries": entries}
-        update_job(job_id, "processing", plan=json.dumps(plan, ensure_ascii=False))
+            return False
+        uncertain = [entry for entry in entries if entry["date"] is None]
+        plan = _archive_plan(cfg, [entry for entry in entries if entry["date"] is not None])
+        plan["waiting_for_date"] = len(uncertain)
+        save_split_plan(job_id, plan, uncertain)
         await notify_jobs()
+
+    if not plan["entries"]:
+        update_job(job_id, "done", result="[]")
+        await notify_jobs()
+        return True
 
     try:
         if cfg["memos_url"].rstrip("/") != plan["url"]:
             raise ValueError("Memos 地址已更改，请恢复原地址后继续发布")
-        tag = plan["tag"]
         async with connect_memos(cfg["memos_url"], cfg["memos_token"]) as memos:
             if plan.setdefault("owner", memos.owner) != memos.owner:
                 raise ValueError("Memos 账号已更改，请使用原账号继续发布")
-            for entry in plan["entries"][len(results):]:
-                d, text = entry["date"], entry["text"]
+            if "move" in plan:
                 async with _memo_write_lock:
-                    write = entry.get("write")
-                    latest = await memos.get_memo(write["name"]) if write else None
-                    # Another submission may have published this day while this job was paused.
-                    if write is None or ("previous" not in write and latest is None):
-                        matches = await memos.diaries_for_day(tag, d)
-                        if len(matches) > 1:
-                            raise ValueError(f"{d} 已有多条日记，请先在 Memos 中处理重复记录")
-                        if matches:
-                            existing = matches[0]
-                            merged = await merge_rewrite(old=_strip_header(existing["content"], tag),
-                                                         new=text, date=d, **llm_args)
-                            write = {"name": existing["name"], "previous": existing["content"], "text": merged}
-                            latest = await memos.get_memo(existing["name"])
-                        elif write is None:
-                            write = {"name": f"memos/{uuid4().hex}", "text": text}
-                        entry["write"] = write
-                        update_job(job_id, "processing", result=json.dumps(results, ensure_ascii=False),
-                                   plan=json.dumps(plan, ensure_ascii=False))
-
-                    name = write["name"]
-                    body = _with_header(write["text"], d, tag)
-                    if "previous" in write:
-                        action = "merged"
-                        if latest is None or latest["content"] not in (write["previous"], body):
-                            raise ValueError(f"{d} 的日记已在 Memos 中改动，合并已暂停")
-                        correct_day = d if memo_date(latest) != date_cls.fromisoformat(d) else None
-                        if latest["content"] != body or correct_day:
-                            await memos.update_memo(name, body, correct_day)
-                    else:
-                        action = "created"
-                        if latest is None:
-                            await memos.create_memo(body, d, name.removeprefix("memos/"))
-                    results.append({"date": d, "action": action, "text": write["text"]})
-                    update_job(job_id, "processing", result=json.dumps(results, ensure_ascii=False))
-                await notify_jobs()
+                    await _move_diary(memos, job_id, plan, results)
+            else:
+                for entry in plan["entries"][len(results):]:
+                    async with _memo_write_lock:
+                        await _publish_day(memos, job_id, plan, entry, results)
+                    await notify_jobs()
     except Exception as e:
         update_job(job_id, "error", result=json.dumps(results, ensure_ascii=False),
                    error=str(e))
         await notify_jobs()
-        return
+        return False
 
     update_job(job_id, "done", result=json.dumps(results, ensure_ascii=False))
     await notify_jobs()
+    return True
 
 
 @app.post("/api/submit")
 async def submit(request: Request):
     body = await request.json()
     content = (body.get("content") or "").strip()
-    ui_date = body.get("date") or str(date_cls.today())
+    submitted_on = str(date_cls.today())
+    ui_date = body.get("date") or submitted_on
     if not content:
         return JSONResponse({"ok": False, "error": "内容不能为空"}, status_code=400)
     try:
@@ -326,7 +417,8 @@ async def submit(request: Request):
         job_id = create_job(content, ui_date, draft_id)
     except ValueError as e:
         return JSONResponse({"ok": False, "error": str(e)}, status_code=409)
-    spawn(run_job(job_id, content, ui_date))
+    use_default = body.get("use_default", bool(body.get("date"))) is True
+    spawn(run_job(job_id, content, ui_date, use_default=use_default, submitted_on=submitted_on))
     await notify_jobs()
     return JSONResponse({"ok": True, "job_id": job_id})
 
@@ -338,7 +430,7 @@ async def jobs():
 
 @app.post("/api/jobs/{job_id}/retry")
 async def retry_job(job_id: int):
-    if err := _config_error(get_settings()):
+    if err := _config_error(get_settings(), needs_llm=False):
         return JSONResponse({"ok": False, "error": err}, status_code=400)
     job = claim_job_retry(job_id)
     if not job:
@@ -347,6 +439,37 @@ async def retry_job(job_id: int):
                   json.loads(job["result"] or "[]")))
     await notify_jobs()
     return JSONResponse({"ok": True})
+
+
+@app.get("/api/date-inbox")
+async def date_inbox():
+    items = list_date_inbox()
+    for item in items:
+        item["candidates"] = json.loads(item["candidates"])
+    return {"ok": True, "items": items}
+
+
+@app.post("/api/date-inbox/{item_id}/assign")
+async def assign_inbox_date(item_id: int, request: Request):
+    body = await request.json()
+    text = (body.get("text") or "").strip()
+    try:
+        day = date_cls.fromisoformat(body.get("date")).isoformat()
+        if not text:
+            raise ValueError
+    except (TypeError, ValueError):
+        return JSONResponse({"ok": False, "error": "请填写日期和正文"}, status_code=400)
+    cfg = get_settings()
+    if err := _config_error(cfg, needs_llm=False):
+        return JSONResponse({"ok": False, "error": err}, status_code=400)
+    plan = _archive_plan(cfg, [{"date": day, "text": text}])
+    try:
+        job_id = create_job(text, day, plan=plan, inbox_id=item_id)
+    except ValueError as e:
+        return JSONResponse({"ok": False, "error": str(e)}, status_code=409)
+    spawn(run_job(job_id, text, day, plan))
+    await notify_jobs()
+    return {"ok": True, "job_id": job_id}
 
 
 @app.post("/api/jobs/delete")
@@ -374,7 +497,7 @@ HISTORY_DAYS = 30
 
 @app.get("/history", response_class=HTMLResponse)
 async def history_page(request: Request):
-    return templates.TemplateResponse("history.html", {"request": request})
+    return templates.TemplateResponse(request, "history.html")
 
 
 @app.get("/api/history")
@@ -405,8 +528,8 @@ async def history_update(request: Request):
     body = await request.json()
     name = (body.get("name") or "").strip()
     d = (body.get("date") or "").strip()
-    text = (body.get("text") or "").strip()
-    if not name or not text:
+    text = (body.get("text") or "").strip("\n")
+    if not name or not text.strip():
         return JSONResponse({"ok": False, "error": "参数不完整"}, status_code=400)
     try:
         d = date_cls.fromisoformat(d).isoformat()
@@ -419,14 +542,71 @@ async def history_update(request: Request):
     try:
         async with connect_memos(cfg["memos_url"], cfg["memos_token"]) as memos, _memo_write_lock:
             current = await memos.get_memo(name)
-            if current is None or tag not in current.get("tags", []):
+            if current is None or current.get("state") == "ARCHIVED" or tag not in current.get("tags", []):
                 return JSONResponse({"ok": False, "error": "找不到这条日记"}, status_code=404)
-            if body.get("original") != _strip_header(current["content"], tag).replace("\r\n", "\n"):
+            if body.get("original") != _strip_header(current["content"], tag) or diary_date(current) != date_cls.fromisoformat(d):
                 return JSONResponse({"ok": False, "error": "日记内容已经更新，请刷新后重新编辑"}, status_code=409)
             await memos.update_memo(name, _with_header(text, d, tag))
     except Exception as e:
         return JSONResponse({"ok": False, "error": f"保存失败：{e}"}, status_code=500)
     return JSONResponse({"ok": True})
+
+
+@app.post("/api/history/move")
+async def history_move(request: Request):
+    body = await request.json()
+    try:
+        source = date_cls.fromisoformat(body.get("source_date"))
+        target = date_cls.fromisoformat(body.get("target_date"))
+        before, fragment, after = (body.get(part) for part in ("before", "fragment", "after"))
+        if source == target or not all(isinstance(part, str) for part in (before, fragment, after)) or not fragment.strip():
+            raise ValueError
+    except (ValueError, TypeError):
+        return JSONResponse({"ok": False, "error": "请选择要移动的正文和另一天"}, status_code=400)
+    cfg = get_settings()
+    if err := _config_error(cfg, needs_llm=False):
+        return JSONResponse({"ok": False, "error": err}, status_code=400)
+    tag = cfg["diary_tag"]
+    try:
+        async with connect_memos(cfg["memos_url"], cfg["memos_token"]) as memos:
+            current = await memos.get_memo(body.get("name") or "")
+            if current is None or current.get("state") == "ARCHIVED" or tag not in current.get("tags", []):
+                return JSONResponse({"ok": False, "error": "找不到这条日记"}, status_code=404)
+            if diary_date(current) != source or _strip_header(current["content"], tag) != before + fragment + after:
+                return JSONResponse({"ok": False, "error": "原日记已有变动，请刷新后重新选择"}, status_code=409)
+            text = fragment.strip("\n")
+            if before.endswith("\n") and after.startswith("\n"):
+                after = after[1:]
+            remaining = (before + after).strip("\n")
+            plan = _archive_plan(cfg, [{"date": str(target), "text": text}])
+            plan["owner"] = memos.owner
+            plan["move"] = {"name": current["name"], "previous": current["content"],
+                            "remaining": _with_header(remaining, str(source), tag) if remaining.strip() else None}
+    except Exception as e:
+        return JSONResponse({"ok": False, "error": str(e)}, status_code=502)
+    try:
+        job_id = create_job(text, str(target), plan=plan)
+    except MoveInProgress as e:
+        return {"ok": True, "moved": False, "job_id": e.job_id}
+    moved = await asyncio.shield(spawn(run_job(job_id, text, str(target), plan)))
+    return {"ok": True, "moved": moved, "job_id": job_id}
+
+
+@app.post("/api/history/order")
+async def history_order(request: Request):
+    body = await request.json()
+    text = (body.get("text") or "").strip("\n")
+    if not text.strip():
+        return JSONResponse({"ok": False, "error": "没有要整理的正文"}, status_code=400)
+    cfg = get_settings()
+    if err := _config_error(cfg):
+        return JSONResponse({"ok": False, "error": err}, status_code=400)
+    try:
+        ordered = await order_day(text, cfg["llm_url"], cfg["llm_api_key"], cfg["llm_model"] or "gpt-4o-mini",
+                                  cfg.get("llm_think") == "1")
+    except Exception as e:
+        return JSONResponse({"ok": False, "error": str(e)}, status_code=502)
+    return {"ok": True, "text": ordered}
 
 
 SCAN_BATCH = 10

@@ -24,7 +24,7 @@ def memo_date(memo: dict) -> date | None:
         return None
 
 
-def _diary_date(memo: dict) -> date | None:
+def diary_date(memo: dict) -> date | None:
     # Older Murmur writes could publish the header before adjusting the Memos date.
     first_line = memo.get("content", "").lstrip().partition("\n")[0].strip()
     header = _DIARY_HEADER.fullmatch(first_line)
@@ -112,10 +112,15 @@ class Memos:
         resp.raise_for_status()
         return resp.json()
 
+    async def archive_memo(self, name: str):
+        resp = await self.client.patch(self._memo_path(name), json={"state": "ARCHIVED"},
+                                       params={"updateMask": "state"})
+        resp.raise_for_status()
+
     async def list_diary(self, tag: str) -> list[dict]:
         result = []
         async for memo in self.list_memos(tag):
-            day = _diary_date(memo)
+            day = diary_date(memo)
             if day and tag in memo.get("tags", []):
                 result.append({"name": memo["name"], "date": day.isoformat(), "content": memo["content"]})
         return sorted(result, key=lambda item: item["date"], reverse=True)
@@ -132,7 +137,7 @@ class Memos:
         latest = None
         dates = set()
         async for memo in self.list_memos():
-            day = _diary_date(memo) if tag in memo.get("tags", []) else _legacy_date(memo)
+            day = diary_date(memo) if tag in memo.get("tags", []) else _legacy_date(memo)
             if day is None:
                 continue
             if day <= until and (latest is None or day > latest):

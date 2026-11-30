@@ -2,6 +2,7 @@ import json
 import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
@@ -12,7 +13,7 @@ class JobRecoveryTests(unittest.TestCase):
     def test_existing_database_preserves_drafts_and_retry_progress(self):
         with tempfile.TemporaryDirectory() as directory:
             path = str(Path(directory) / "murmur.db")
-            with sqlite3.connect(path) as conn:
+            with closing(sqlite3.connect(path)) as conn, conn:
                 conn.executescript("""
                     CREATE TABLE jobs (id INTEGER PRIMARY KEY AUTOINCREMENT, content TEXT NOT NULL,
                         date TEXT NOT NULL, status TEXT DEFAULT 'pending', result TEXT, error TEXT,

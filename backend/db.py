@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import json
 import sqlite3
 import os
+from contextlib import closing, contextmanager
 
 _default_db = os.path.join(os.path.dirname(__file__), "..", "data", "murmur.db")
 DB_PATH = os.environ.get("DB_PATH", _default_db)
@@ -39,11 +41,12 @@ DEFAULT_SETTINGS = {
 }
 
 
+@contextmanager
 def get_conn():
     os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
-    conn = sqlite3.connect(DB_PATH)
-    conn.row_factory = sqlite3.Row
-    return conn
+    with closing(sqlite3.connect(DB_PATH)) as conn, conn:
+        conn.row_factory = sqlite3.Row
+        yield conn
 
 
 def init_db():
@@ -68,6 +71,14 @@ def init_db():
         )
         if not any(column["name"] == "plan" for column in conn.execute("PRAGMA table_info(jobs)")):
             conn.execute("ALTER TABLE jobs ADD COLUMN plan TEXT")
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS date_inbox (id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL, "
+            "original TEXT NOT NULL, candidates TEXT NOT NULL, publication_job_id INTEGER)"
+        )
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS skipped_dates (scope TEXT NOT NULL, date TEXT NOT NULL, "
+            "PRIMARY KEY (scope, date))"
+        )
         for k, v in DEFAULT_SETTINGS.items():
             conn.execute("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)", (k, v))
         conn.commit()
@@ -133,14 +144,36 @@ def get_proposal(proposal_id: int) -> dict | None:
     return dict(row) if row else None
 
 
-def create_job(content: str, date: str, draft_id: int | None = None) -> int:
+class MoveInProgress(ValueError):
+    def __init__(self, job_id: int):
+        self.job_id = job_id
+
+
+def create_job(content: str, date: str, draft_id: int | None = None, *, plan: dict | None = None,
+               inbox_id: int | None = None) -> int:
     init_db()
     with get_conn() as conn:
+        if plan and "move" in plan:
+            conn.execute("BEGIN IMMEDIATE")
+            active = conn.execute(
+                "SELECT id FROM jobs WHERE status IN ('pending', 'processing', 'error') "
+                "AND json_extract(plan, '$.url') = ? AND json_extract(plan, '$.owner') = ? "
+                "AND json_extract(plan, '$.move.name') = ? LIMIT 1",
+                (plan["url"], plan["owner"], plan["move"]["name"]),
+            ).fetchone()
+            if active:
+                raise MoveInProgress(active["id"])
         if draft_id is not None:
             removed = conn.execute("DELETE FROM drafts WHERE id = ?", (draft_id,))
             if not removed.rowcount:
                 raise ValueError("这份草稿已被提交或移除")
-        cur = conn.execute("INSERT INTO jobs (content, date) VALUES (?, ?)", (content, date))
+        cur = conn.execute("INSERT INTO jobs (content, date, plan) VALUES (?, ?, ?)",
+                           (content, date, json.dumps(plan, ensure_ascii=False) if plan is not None else None))
+        if inbox_id is not None:
+            linked = conn.execute("UPDATE date_inbox SET publication_job_id = ? "
+                                  "WHERE id = ? AND publication_job_id IS NULL", (cur.lastrowid, inbox_id))
+            if not linked.rowcount:
+                raise ValueError("这段内容已经提交归档")
         conn.commit()
         return cur.lastrowid
 
@@ -151,6 +184,39 @@ def update_job(job_id: int, status: str, result: str = None, error: str = None, 
             "UPDATE jobs SET status = ?, result = ?, error = ?, plan = COALESCE(?, plan) WHERE id = ?",
             (status, result, error, plan, job_id),
         )
+        if status == "done":
+            conn.execute("DELETE FROM date_inbox WHERE publication_job_id = ?", (job_id,))
+        conn.commit()
+
+
+def save_split_plan(job_id: int, plan: dict, uncertain: list[dict]):
+    with get_conn() as conn:
+        conn.execute("UPDATE jobs SET plan = ? WHERE id = ?", (json.dumps(plan, ensure_ascii=False), job_id))
+        conn.executemany(
+            "INSERT INTO date_inbox (text, original, candidates) VALUES (?, ?, ?)",
+            [(item["text"], item["original"], json.dumps(item["candidates"])) for item in uncertain],
+        )
+        conn.commit()
+
+
+def list_date_inbox() -> list[dict]:
+    with get_conn() as conn:
+        return [dict(row) for row in conn.execute("SELECT * FROM date_inbox ORDER BY id DESC")]
+
+
+def skipped_dates(scope: str, since: str) -> set[str]:
+    with get_conn() as conn:
+        return {row["date"] for row in conn.execute(
+            "SELECT date FROM skipped_dates WHERE scope = ? AND date >= ?", (scope, since)
+        )}
+
+
+def set_date_skipped(scope: str, day: str, skipped: bool):
+    with get_conn() as conn:
+        if skipped:
+            conn.execute("INSERT OR IGNORE INTO skipped_dates VALUES (?, ?)", (scope, day))
+        else:
+            conn.execute("DELETE FROM skipped_dates WHERE scope = ? AND date = ?", (scope, day))
         conn.commit()
 
 
