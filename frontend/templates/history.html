@@ -81,7 +81,9 @@ function startEdit(btn, name) {
       <button class="cancel-btn" onclick="cancelEdit('${name}')">取消</button>
       <button class="save-btn" onclick="saveEdit(this, '${name}')">保存</button>
     </div>`;
-  body.querySelector('textarea').focus();
+  const editor = body.querySelector('textarea');
+  editor.defaultValue = current;
+  editor.focus();
 }
 
 async function cancelEdit(name) { await load(); itemOpen(name); }
@@ -100,7 +102,7 @@ async function saveEdit(btn, name) {
   try {
     const resp = await fetch('/api/history/update', {
       method: 'POST', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({ name, date: item.dataset.date, text }),
+      body: JSON.stringify({ name, date: item.dataset.date, text, original: item.querySelector('textarea').defaultValue }),
     });
     const data = await resp.json();
     if (!data.ok) { alert(data.error); btn.disabled = false; btn.textContent = '保存'; return; }

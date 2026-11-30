@@ -10,7 +10,7 @@ LLM_TIMEOUT = 300  # 本地大模型推理可能很慢
 SPLIT_INSTRUCTION = """你是日记整理助手。今天是 {today}，本条记录的默认日期是 {default_date}。
 
 用户可能在一次口述中讲了多天的内容。请：
-1. 识别原文中提到的日期（如「6月8号」「昨天」「前天」「上周五」），把内容按所属日期拆分；没有明确属于其他日期的内容归入默认日期。同一天的内容只输出一个对象。
+1. 识别原文中提到的日期（如「6月8号」「昨天」「前天」「上周五」），把内容按所属日期拆分。口述可能跳回前几天再跳回来，按日期归组，同一天的内容只输出一个对象。相对日期（如「昨天」）以今天计算；没有明确属于其他日期的内容归入默认日期，拿不准就保留原文的日期说法。
 2. 对每一天的内容，按用户的整理要求处理文字。text 中不要包含日期或星期的抬头（程序会自动添加）。
 3. 重要：text 内部每一件事独占一行，行与行之间用换行符分隔（JSON 字符串中写作 \\n）。绝不要把几件事挤成一段。只有一件事特别长时才在这件事内部换行。
 
@@ -103,19 +103,19 @@ async def split_and_polish(
     )
     try:
         data = json.loads(_strip_fences(reply))
+        if not isinstance(data, list) or not data:
+            raise ValueError("期望非空数组")
         entries = []
         for item in data:
             d = item.get("date") or default_date
-            date_cls.fromisoformat(d)  # 验证格式
+            d = date_cls.fromisoformat(d).isoformat()
             text = (item.get("text") or "").strip()
-            if text:
-                entries.append({"date": d, "text": text})
-        if entries:
-            return _merge_same_date(entries)
-    except (json.JSONDecodeError, ValueError, AttributeError, TypeError):
-        pass
-    # 解析失败时整段当作默认日期的一条
-    return [{"date": default_date, "text": reply}]
+            if not text:
+                raise ValueError("日记正文为空")
+            entries.append({"date": d, "text": text})
+    except (ValueError, AttributeError, TypeError) as e:
+        raise ValueError("模型没有返回有效的按天日记") from e
+    return sorted(_merge_same_date(entries), key=lambda entry: entry["date"])
 
 
 async def merge_rewrite(
@@ -216,6 +216,5 @@ async def classify_memo(
         }
     except (json.JSONDecodeError, AttributeError, TypeError):
         return {"type": "other", "entries": [], "tags": [], "terms": []}
-
 
 

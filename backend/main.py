@@ -6,6 +6,7 @@ import json
 import os
 import re
 from datetime import date as date_cls, timedelta
+from uuid import uuid4
 
 from contextlib import asynccontextmanager
 
@@ -16,22 +17,18 @@ from fastapi.templating import Jinja2Templates
 
 from backend.db import (
     get_settings, save_settings,
-    save_draft, list_drafts, delete_draft,
-    create_job, update_job, list_jobs, recover_stale_jobs, delete_job,
+    list_drafts, delete_draft,
+    claim_job_retry, create_job, update_job, list_jobs, recover_stale_jobs, delete_job, save_failed_job_as_draft,
     upsert_proposal, list_proposals, proposal_memo_names,
     set_proposal_status, get_proposal,
 )
 from backend.llm import split_and_polish, merge_rewrite, classify_memo, list_models
-from backend.memos import (
-    create_memo, update_memo_content, list_diary, list_all_memos,
-    set_display_time, written_dates, check_connection,
-)
+from backend.memos import Memos, connect_memos, memo_date
 from backend.ws import manager
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    for job in recover_stale_jobs():
-        save_draft(job["content"], job["date"])
+    recover_stale_jobs()
     yield
 
 app = FastAPI(lifespan=lifespan)
@@ -44,6 +41,7 @@ WEEKDAYS = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"
 
 # asyncio.create_task 的任务必须保持引用，否则可能被垃圾回收中途杀掉
 _background_tasks: set = set()
+_memo_write_lock = asyncio.Lock()
 
 
 def spawn(coro):
@@ -57,6 +55,12 @@ def _jobs_payload() -> dict:
     items = list_jobs()
     for it in items:
         it["result"] = json.loads(it["result"]) if it["result"] else []
+        plan = it.pop("plan")
+        entries = json.loads(plan)["entries"] if plan else []
+        it["planned_dates"] = [entry["date"] for entry in entries]
+        if it["retryable"]:
+            it["unpublished"] = [{"date": entry["date"], "text": entry["text"]}
+                                 for entry in entries[len(it["result"]):]]
     return {"type": "jobs", "jobs": items}
 
 
@@ -127,8 +131,11 @@ async def websocket_endpoint(ws: WebSocket):
         manager.disconnect(ws)
 
 
-def _config_error(cfg: dict) -> str | None:
-    missing = [k for k in ("memos_url", "memos_token", "llm_url", "llm_api_key") if not cfg.get(k)]
+def _config_error(cfg: dict, *, needs_llm: bool = True) -> str | None:
+    required = ["memos_url", "memos_token"]
+    if needs_llm:
+        required.append("llm_url")
+    missing = [k for k in required if not cfg.get(k)]
     if missing:
         return f"请先在设置页填写：{', '.join(missing)}"
     return None
@@ -196,14 +203,16 @@ async def save_settings_post(
 @app.get("/api/status")
 async def status():
     cfg = get_settings()
-    if err := _config_error(cfg):
+    if err := _config_error(cfg, needs_llm=False):
         return JSONResponse({"ok": False, "error": err}, status_code=400)
+    today = date_cls.today()
+    since = today - timedelta(days=MISSING_WINDOW_DAYS - 1)
     try:
-        diary, written = await written_dates(cfg["memos_url"], cfg["memos_token"], cfg["diary_tag"])
+        async with connect_memos(cfg["memos_url"], cfg["memos_token"]) as memos:
+            latest, written = await memos.written_dates(cfg["diary_tag"], since, today)
     except Exception as e:
         return JSONResponse({"ok": False, "error": f"读取 Memos 失败：{e}"}, status_code=500)
 
-    today = date_cls.today()
     missing = []
     for i in range(MISSING_WINDOW_DAYS - 1, -1, -1):
         d = today - timedelta(days=i)
@@ -211,15 +220,17 @@ async def status():
             missing.append(str(d))
     return JSONResponse({
         "ok": True,
-        "last_date": diary[0]["date"] if diary else None,
+        "last_date": latest,
         "missing_days": missing,
         "today": str(today),
+        "since": str(since),
     })
 
 
-async def run_job(job_id: int, content: str, ui_date: str):
-    """后台执行：AI 拆分整理 → 逐条检查冲突（自动合并）→ 写入 Memos。"""
-    update_job(job_id, "processing")
+async def run_job(job_id: int, content: str, ui_date: str, plan: dict | None = None, results: list | None = None):
+    """持久化每天的发布结果，重试时从第一项未完成的记录继续。"""
+    results = results or []
+    update_job(job_id, "processing", result=json.dumps(results, ensure_ascii=False))
     await notify_jobs()
     cfg = get_settings()
     tag = cfg["diary_tag"]
@@ -229,37 +240,65 @@ async def run_job(job_id: int, content: str, ui_date: str):
         api_key=cfg["llm_api_key"], model=model, glossary=cfg.get("glossary", ""),
         think=cfg.get("llm_think") == "1",
     )
-    try:
-        entries = await split_and_polish(content=content, default_date=ui_date, **llm_args)
-    except Exception as e:
-        save_draft(content, ui_date)
-        update_job(job_id, "error", error=f"AI 整理失败：{e}（原文已转入草稿）")
+    if plan is None:
+        try:
+            entries = await split_and_polish(content=content, default_date=ui_date, **llm_args)
+        except Exception as e:
+            save_failed_job_as_draft(job_id, f"AI 整理失败：{e}（原文已转入草稿）")
+            await notify_jobs()
+            return
+        plan = {"url": cfg["memos_url"].rstrip("/"), "tag": tag, "entries": entries}
+        update_job(job_id, "processing", plan=json.dumps(plan, ensure_ascii=False))
         await notify_jobs()
-        return
 
-    results = []
     try:
-        diary = await list_diary(cfg["memos_url"], cfg["memos_token"], tag)
-        by_date = {d["date"]: d for d in diary}
-        for entry in entries:
-            d, text = entry["date"], entry["text"]
-            existing = by_date.get(d)
-            if existing:
-                old = existing["content"].replace(f"#{tag}", "").strip()
-                merged = await merge_rewrite(old=old, new=text, date=d, **llm_args)
-                await update_memo_content(existing["name"], _with_header(merged, d, tag),
-                                          cfg["memos_url"], cfg["memos_token"])
-                results.append({"date": d, "action": "merged", "text": merged})
-            else:
-                await create_memo(_with_header(text, d, tag),
-                                  cfg["memos_url"], cfg["memos_token"], display_date=d)
-                results.append({"date": d, "action": "created", "text": text})
+        if cfg["memos_url"].rstrip("/") != plan["url"]:
+            raise ValueError("Memos 地址已更改，请恢复原地址后继续发布")
+        tag = plan["tag"]
+        async with connect_memos(cfg["memos_url"], cfg["memos_token"]) as memos:
+            if plan.setdefault("owner", memos.owner) != memos.owner:
+                raise ValueError("Memos 账号已更改，请使用原账号继续发布")
+            for entry in plan["entries"][len(results):]:
+                d, text = entry["date"], entry["text"]
+                async with _memo_write_lock:
+                    write = entry.get("write")
+                    latest = await memos.get_memo(write["name"]) if write else None
+                    # Another submission may have published this day while this job was paused.
+                    if write is None or ("previous" not in write and latest is None):
+                        matches = await memos.diaries_for_day(tag, d)
+                        if len(matches) > 1:
+                            raise ValueError(f"{d} 已有多条日记，请先在 Memos 中处理重复记录")
+                        if matches:
+                            existing = matches[0]
+                            merged = await merge_rewrite(old=_strip_header(existing["content"], tag),
+                                                         new=text, date=d, **llm_args)
+                            write = {"name": existing["name"], "previous": existing["content"], "text": merged}
+                            latest = await memos.get_memo(existing["name"])
+                        elif write is None:
+                            write = {"name": f"memos/{uuid4().hex}", "text": text}
+                        entry["write"] = write
+                        update_job(job_id, "processing", result=json.dumps(results, ensure_ascii=False),
+                                   plan=json.dumps(plan, ensure_ascii=False))
+
+                    name = write["name"]
+                    body = _with_header(write["text"], d, tag)
+                    if "previous" in write:
+                        action = "merged"
+                        if latest is None or latest["content"] not in (write["previous"], body):
+                            raise ValueError(f"{d} 的日记已在 Memos 中改动，合并已暂停")
+                        correct_day = d if memo_date(latest) != date_cls.fromisoformat(d) else None
+                        if latest["content"] != body or correct_day:
+                            await memos.update_memo(name, body, correct_day)
+                    else:
+                        action = "created"
+                        if latest is None:
+                            await memos.create_memo(body, d, name.removeprefix("memos/"))
+                    results.append({"date": d, "action": action, "text": write["text"]})
+                    update_job(job_id, "processing", result=json.dumps(results, ensure_ascii=False))
+                await notify_jobs()
     except Exception as e:
-        save_draft(content, ui_date)
-        done = "；".join(f"{r['date']} 已发布" for r in results)
-        note = f"（已完成：{done}）" if done else "（原文已转入草稿）"
         update_job(job_id, "error", result=json.dumps(results, ensure_ascii=False),
-                   error=f"发布失败：{e}{note}")
+                   error=str(e))
         await notify_jobs()
         return
 
@@ -274,11 +313,19 @@ async def submit(request: Request):
     ui_date = body.get("date") or str(date_cls.today())
     if not content:
         return JSONResponse({"ok": False, "error": "内容不能为空"}, status_code=400)
+    try:
+        ui_date = date_cls.fromisoformat(ui_date).isoformat()
+        draft_id = int(body["draft_id"]) if body.get("draft_id") is not None else None
+    except (ValueError, TypeError):
+        return JSONResponse({"ok": False, "error": "日期或草稿无效"}, status_code=400)
     cfg = get_settings()
     if err := _config_error(cfg):
         return JSONResponse({"ok": False, "error": err}, status_code=400)
 
-    job_id = create_job(content, ui_date)
+    try:
+        job_id = create_job(content, ui_date, draft_id)
+    except ValueError as e:
+        return JSONResponse({"ok": False, "error": str(e)}, status_code=409)
     spawn(run_job(job_id, content, ui_date))
     await notify_jobs()
     return JSONResponse({"ok": True, "job_id": job_id})
@@ -286,10 +333,20 @@ async def submit(request: Request):
 
 @app.get("/api/jobs")
 async def jobs():
-    items = list_jobs()
-    for it in items:
-        it["result"] = json.loads(it["result"]) if it["result"] else []
-    return JSONResponse({"ok": True, "jobs": items})
+    return JSONResponse({"ok": True, "jobs": _jobs_payload()["jobs"]})
+
+
+@app.post("/api/jobs/{job_id}/retry")
+async def retry_job(job_id: int):
+    if err := _config_error(get_settings()):
+        return JSONResponse({"ok": False, "error": err}, status_code=400)
+    job = claim_job_retry(job_id)
+    if not job:
+        return JSONResponse({"ok": False, "error": "这项任务已经在处理或无法继续"}, status_code=409)
+    spawn(run_job(job_id, job["content"], job["date"], json.loads(job["plan"]),
+                  json.loads(job["result"] or "[]")))
+    await notify_jobs()
+    return JSONResponse({"ok": True})
 
 
 @app.post("/api/jobs/delete")
@@ -324,10 +381,11 @@ async def history_page(request: Request):
 async def history():
     """最近 HISTORY_DAYS 天的日记（去掉日期抬头和标签的纯正文），按日期倒序。"""
     cfg = get_settings()
-    if err := _config_error(cfg):
+    if err := _config_error(cfg, needs_llm=False):
         return JSONResponse({"ok": False, "error": err}, status_code=400)
     try:
-        diary = await list_diary(cfg["memos_url"], cfg["memos_token"], cfg["diary_tag"])
+        async with connect_memos(cfg["memos_url"], cfg["memos_token"]) as memos:
+            diary = await memos.list_diary(cfg["diary_tag"])
     except Exception as e:
         return JSONResponse({"ok": False, "error": f"读取 Memos 失败：{e}"}, status_code=500)
     cutoff = str(date_cls.today() - timedelta(days=HISTORY_DAYS - 1))
@@ -351,16 +409,21 @@ async def history_update(request: Request):
     if not name or not text:
         return JSONResponse({"ok": False, "error": "参数不完整"}, status_code=400)
     try:
-        date_cls.fromisoformat(d)
+        d = date_cls.fromisoformat(d).isoformat()
     except ValueError:
         return JSONResponse({"ok": False, "error": "日期格式不对"}, status_code=400)
     cfg = get_settings()
-    if err := _config_error(cfg):
+    if err := _config_error(cfg, needs_llm=False):
         return JSONResponse({"ok": False, "error": err}, status_code=400)
     tag = cfg["diary_tag"]
     try:
-        await update_memo_content(name, _with_header(text, d, tag),
-                                  cfg["memos_url"], cfg["memos_token"])
+        async with connect_memos(cfg["memos_url"], cfg["memos_token"]) as memos, _memo_write_lock:
+            current = await memos.get_memo(name)
+            if current is None or tag not in current.get("tags", []):
+                return JSONResponse({"ok": False, "error": "找不到这条日记"}, status_code=404)
+            if body.get("original") != _strip_header(current["content"], tag).replace("\r\n", "\n"):
+                return JSONResponse({"ok": False, "error": "日记内容已经更新，请刷新后重新编辑"}, status_code=409)
+            await memos.update_memo(name, _with_header(text, d, tag))
     except Exception as e:
         return JSONResponse({"ok": False, "error": f"保存失败：{e}"}, status_code=500)
     return JSONResponse({"ok": True})
@@ -382,7 +445,8 @@ async def run_scan(batch: list, cfg: dict, existing_tags: str):
         for m in batch:
             if _scan_state["stop"]:
                 break
-            created = (m.get("displayTime") or m.get("createTime") or "")[:10]
+            day = memo_date(m)
+            created = day.isoformat() if day else ""
             result = await classify_memo(
                 content=m["content"], created=created, existing_tags=existing_tags,
                 url=cfg["llm_url"], api_key=cfg["llm_api_key"], model=model,
@@ -407,7 +471,7 @@ def _collect_tags(memos: list) -> str:
     from collections import Counter
     counter = Counter()
     for m in memos:
-        counter.update(re.findall(r"#([^\s#，。]+)", m.get("content", "")))
+        counter.update(m.get("tags", []))
     return "、".join(t for t, _ in counter.most_common(30))
 
 
@@ -435,10 +499,6 @@ def _date_prefix_fallback(result: dict, content: str, created: str) -> dict:
     return result
 
 
-def _known_tags(cfg: dict) -> list:
-    return [f"#{cfg['diary_tag']}", "#笔记", "#密码"]
-
-
 @app.post("/api/organize/scan")
 async def organize_scan(request: Request):
     """扫描旧 memo 交给 AI 分类。continuous=true 时连续扫完全部，否则只扫一批。"""
@@ -453,15 +513,18 @@ async def organize_scan(request: Request):
     if err := _config_error(cfg):
         return JSONResponse({"ok": False, "error": err}, status_code=400)
     try:
-        memos = await list_all_memos(cfg["memos_url"], cfg["memos_token"])
+        async with connect_memos(cfg["memos_url"], cfg["memos_token"]) as client:
+            memos = [memo async for memo in client.list_memos()]
     except Exception as e:
         return JSONResponse({"ok": False, "error": f"读取 Memos 失败：{e}"}, status_code=500)
 
     seen = proposal_memo_names()
-    tags = _known_tags(cfg)
+    if _scan_state["running"]:
+        return JSONResponse({"ok": False, "error": "正在扫描中"}, status_code=409)
+    tags = {cfg["diary_tag"], "笔记", "密码"}
     candidates = [
         m for m in memos
-        if m["name"] not in seen and not any(t in m.get("content", "") for t in tags)
+        if m["name"] not in seen and tags.isdisjoint(m.get("tags", []))
     ]
     if not candidates:
         return JSONResponse({"ok": True, "started": 0, "remaining": 0, "message": "没有需要整理的旧记录了"})
@@ -499,57 +562,26 @@ async def organize_apply(request: Request):
     body = await request.json()
     items = body.get("items") or []
     cfg = get_settings()
-    if err := _config_error(cfg):
+    if err := _config_error(cfg, needs_llm=False):
         return JSONResponse({"ok": False, "error": err}, status_code=400)
     tag_diary = cfg["diary_tag"]
 
     applied, errors, all_terms = [], [], []
-    for item in items:
-        p = get_proposal(int(item["id"]))
-        if not p or p["status"] != "proposed":
-            continue
-        typ = item.get("type") or "other"
-        try:
-            if typ == "diary":
-                entries = [e for e in (item.get("entries") or []) if (e.get("text") or "").strip()]
-                if not entries:
-                    errors.append(f"#{p['id']}: 没有可用的整理内容")
-                    continue
-                # 第一天更新原条目，其余天各自新建
-                first, rest = entries[0], entries[1:]
-                d0, t0 = first.get("date"), first["text"].strip()
-                new_content = _with_header(t0, d0, tag_diary) if d0 else f"{t0}\n\n#{tag_diary}"
-                await update_memo_content(p["memo_name"], new_content, cfg["memos_url"], cfg["memos_token"])
-                if d0:
-                    await set_display_time(p["memo_name"], d0, cfg["memos_url"], cfg["memos_token"])
-                for e in rest:
-                    d, t = e.get("date"), e["text"].strip()
-                    if not d:
-                        errors.append(f"#{p['id']}: 有一段没有日期，已跳过该段")
+    try:
+        async with connect_memos(cfg["memos_url"], cfg["memos_token"]) as memos:
+            for item in items:
+                async with _memo_write_lock:
+                    p = get_proposal(int(item["id"]))
+                    if not p or p["status"] != "proposed":
                         continue
-                    await create_memo(_with_header(t, d, tag_diary),
-                                      cfg["memos_url"], cfg["memos_token"], display_date=d)
-            elif typ in ("note", "password"):
-                # 只追加标签，绝不改写原文
-                tags = [t.strip().lstrip("#") for t in (item.get("tags") or []) if t.strip()]
-                # 统一加伞标签，重扫时据此跳过，避免二次整理（不依赖本地提议库）
-                umbrella = "密码" if typ == "password" else "笔记"
-                if umbrella not in tags:
-                    tags.insert(0, umbrella)
-                if not tags:
-                    errors.append(f"#{p['id']}: 没有标签可打")
-                    continue
-                tag_line = " ".join(f"#{t}" for t in tags)
-                new_content = f"{p['content'].rstrip()}\n\n{tag_line}"
-                await update_memo_content(p["memo_name"], new_content, cfg["memos_url"], cfg["memos_token"])
-            else:
-                set_proposal_status(p["id"], "skipped")
-                continue
-            set_proposal_status(p["id"], "applied")
-            applied.append(p["id"])
-            all_terms.extend(item.get("terms") or [])
-        except Exception as e:
-            errors.append(f"#{p['id']}: {e}")
+                    try:
+                        if await apply_proposal(memos, p, item, tag_diary):
+                            applied.append(p["id"])
+                            all_terms.extend(item.get("terms") or [])
+                    except Exception as e:
+                        errors.append(f"#{p['id']}: {e}")
+    except Exception as e:
+        errors.append(f"连接 Memos 失败：{e}")
 
     new_terms = []
     if all_terms:
@@ -562,6 +594,59 @@ async def organize_apply(request: Request):
     await notify_scan()
     return JSONResponse({"ok": not errors, "applied": len(applied),
                          "errors": errors, "terms_added": len(new_terms)})
+
+
+async def apply_proposal(memos: Memos, proposal: dict, item: dict, diary_tag: str) -> bool:
+    proposal_id, name, original = proposal["id"], proposal["memo_name"], proposal["content"]
+    kind = item.get("type")
+    day = None
+    extra = []
+    if kind == "diary":
+        entries = [(e.get("date"), (e.get("text") or "").strip()) for e in item.get("entries", [])]
+        entries = [(d, text) for d, text in entries if text]
+        if not entries:
+            raise ValueError("没有可用的整理内容")
+        day, text = entries[0]
+        day = date_cls.fromisoformat(day).isoformat() if day else None
+        content = _with_header(text, day, diary_tag) if day else f"{text}\n\n#{diary_tag}"
+        for d, text in entries[1:]:
+            if not d:
+                raise ValueError("拆出的日记需要填写日期")
+            d = date_cls.fromisoformat(d).isoformat()
+            extra.append((d, _with_header(text, d, diary_tag)))
+        days = ([day] if day else []) + [d for d, _ in extra]
+        if len(set(days)) != len(days):
+            raise ValueError("同一天拆出了多条日记，请合并内容后再应用")
+    elif kind in ("note", "password"):
+        umbrella = "密码" if kind == "password" else "笔记"
+        tags = dict.fromkeys([umbrella] + [t.strip().lstrip("#") for t in item.get("tags", [])])
+        content = f"{original.rstrip()}\n\n" + " ".join(f"#{t}" for t in tags if t)
+    else:
+        set_proposal_status(proposal_id, "skipped")
+        return False
+
+    current = await memos.get_memo(name)
+    if current is None or current["content"] not in (original, content):
+        set_proposal_status(proposal_id, "stale")
+        raise ValueError("原文已改动或删除，请重新扫描")
+
+    # 先发布拆出的部分。中断后按固定 ID 找回已发布的条目，原文在各段均保存后才替换。
+    for d, text in extra:
+        memo_id = hashlib.sha256(f"murmur-organize:{name}:{d}".encode()).hexdigest()[:32]
+        saved = await memos.get_memo(f"memos/{memo_id}")
+        if saved is None:
+            await memos.create_memo(text, d, memo_id)
+        elif saved["content"] != text:
+            raise ValueError(f"{d} 已拆出的日记内容不同，请在 Memos 中核对后再应用")
+    if extra:
+        current = await memos.get_memo(name)
+        if current is None or current["content"] not in (original, content):
+            set_proposal_status(proposal_id, "stale")
+            raise ValueError("拆分期间原文已改动，请核对已拆出的日记并重新扫描")
+    if current["content"] != content or (day and memo_date(current) != date_cls.fromisoformat(day)):
+        await memos.update_memo(name, content, day)
+    set_proposal_status(proposal_id, "applied")
+    return True
 
 
 @app.post("/api/organize/skip")
@@ -589,8 +674,8 @@ async def test_connection(request: Request):
         results["memos"] = {"ok": False, "error": "未填写地址"}
     else:
         try:
-            await check_connection(memos_url, memos_token)
-            results["memos"] = {"ok": True}
+            async with connect_memos(memos_url, memos_token):
+                results["memos"] = {"ok": True}
         except Exception as e:
             results["memos"] = {"ok": False, "error": str(e)}
     if not llm_url:

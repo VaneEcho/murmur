@@ -46,7 +46,7 @@
   #jobs { width: 100%; max-width: 520px; margin-top: 16px; }
   .job { background: white; border-radius: 12px; padding: 12px 14px; margin-bottom: 8px; font-size: 0.88rem; box-shadow: 0 1px 6px rgba(0,0,0,0.05); }
   .job .head { display: flex; align-items: center; gap: 8px; color: #555; cursor: pointer; }
-  .job .st { flex-shrink: 0; font-size: 0.8rem; padding: 2px 8px; border-radius: 6px; }
+  .job .st { max-width: 65%; font-size: 0.8rem; padding: 2px 8px; border-radius: 6px; }
   .job .st.run { background: #eef4ff; color: #3a6fd0; }
   .job .st.ok { background: #edf7f0; color: #2e7d52; }
   .job .st.err { background: #fff0f0; color: #c0392b; }
@@ -63,20 +63,22 @@
 <div id="draftbar"></div>
 <div class="card">
   <div class="field-head">
-    <label for="date">日期</label>
+    <label for="date">默认归档日期</label>
     <span id="weekday-badge" class="weekday-badge"></span>
   </div>
   <input type="date" id="date" value="{{ today }}" oninput="onDateInput()" onchange="onDateInput()">
   <label for="content">内容</label>
-  <textarea id="content"></textarea>
+  <textarea id="content" placeholder="可按想起来的顺序口述，讲到另一天时说出日期。"></textarea>
   <button id="btn" onclick="submit()">发布</button>
   <div id="result"></div>
 </div>
 <div id="jobs"></div>
 <script>
 let pendingDraftId = null;
-const completedDates = new Set();
-let lastStatusData = null;
+const shownMissingDates = new Set();
+let statusRequest = 0;
+let jobProgress = '[]';
+let diaryToday = '{{ today }}';
 
 const WEEKDAYS = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
 
@@ -97,10 +99,8 @@ function updateDateWeekday() {
   const badge = document.getElementById('weekday-badge');
   if (!badge) return;
   if (!val) { badge.style.display = 'none'; return; }
-  const today = new Date();
-  const todayStr = `${today.getFullYear()}-${String(today.getMonth()+1).padStart(2,'0')}-${String(today.getDate()).padStart(2,'0')}`;
   const weekday = getWeekdayStr(val);
-  if (val === todayStr) {
+  if (val === diaryToday) {
     badge.textContent = `今天 · ${weekday}`;
   } else {
     badge.textContent = weekday;
@@ -117,31 +117,6 @@ function onDateInput() {
   });
 }
 
-function markChipDone(date) {
-  if (!date) return;
-  completedDates.add(date);
-  const chip = document.querySelector(`.chip[data-date="${date}"]`);
-  if (chip) chip.classList.add('done');
-  updateStatusSummary();
-}
-
-function updateStatusSummary() {
-  if (!lastStatusData) return;
-  const summaryEl = document.getElementById('status-summary');
-  if (!summaryEl) return;
-  const missing = lastStatusData.missing_days.filter(d => d !== lastStatusData.today);
-  const remaining = missing.filter(d => !completedDates.has(d)).length;
-  let text = lastStatusData.last_date ? `上次记录 ${lastStatusData.last_date}` : '暂无记录';
-  if (missing.length > 0) {
-    if (remaining > 0) {
-      text += `　缺 ${remaining} 天`;
-    } else {
-      text += '　已全部补齐';
-    }
-  }
-  summaryEl.textContent = text;
-}
-
 // WebSocket 实时接收任务状态，替代轮询；断线自动重连
 function connectWs() {
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
@@ -155,35 +130,27 @@ function connectWs() {
 
 async function loadStatus() {
   const bar = document.getElementById('statusbar');
+  const request = ++statusRequest;
   try {
     const resp = await fetch('/api/status');
     const data = await resp.json();
+    if (request !== statusRequest) return;
     if (!data.ok) { bar.textContent = data.error || ''; return; }
-
-    const chipsContainer = bar.querySelector('.chips');
-    if (chipsContainer && lastStatusData) {
-      const currentMissing = new Set(data.missing_days);
-      lastStatusData.missing_days.forEach(d => {
-        if (!currentMissing.has(d)) {
-          markChipDone(d);
-        }
-      });
-      lastStatusData.last_date = data.last_date;
-      updateStatusSummary();
-      return;
-    }
-
-    lastStatusData = data;
-    const missing = data.missing_days.filter(d => d !== data.today);
-    let html = `<span id="status-summary">${data.last_date ? `上次记录 ${data.last_date}` : '暂无记录'}${missing.length ? `　缺 ${missing.length} 天` : ''}</span>`;
-    if (missing.length) {
-      html += '<div class="chips">' + missing.map(d => {
-        const isDone = completedDates.has(d);
-        return `<span class="chip ${isDone ? 'done' : ''}" data-date="${d}" onclick="pickDate(this)">${d.slice(5).replace('-', '/')}</span>`;
+    diaryToday = data.today;
+    const missing = new Set(data.missing_days.filter(d => d !== data.today));
+    missing.forEach(d => shownMissingDates.add(d));
+    shownMissingDates.forEach(d => { if (d < data.since) shownMissingDates.delete(d); });
+    const last = data.last_date ? `上次记录 ${data.last_date}` : '暂无记录';
+    const summary = missing.size ? `　缺 ${missing.size} 天` : '　已补齐';
+    let html = `<span id="status-summary">${last}${summary}</span>`;
+    if (shownMissingDates.size) {
+      html += '<div class="chips">' + [...shownMissingDates].sort().map(d => {
+        return `<span class="chip ${missing.has(d) ? '' : 'done'}" data-date="${d}" onclick="pickDate(this)">${d.slice(5).replace('-', '/')}</span>`;
       }).join('') + '</div>';
     }
     bar.innerHTML = html;
-  } catch (e) { if (!bar.querySelector('.chips')) bar.textContent = ''; }
+    onDateInput();
+  } catch (e) { if (request === statusRequest) bar.textContent = '暂时无法读取补写状态'; }
 }
 
 async function loadDrafts() {
@@ -209,7 +176,7 @@ function restoreDraft(id, el) {
   document.getElementById('date').value = el.dataset.date;
   onDateInput();
   pendingDraftId = id;
-  showResult('success', '已恢复，发布成功后自动清除');
+  showResult('success', '已恢复，提交后可在发布任务中查看进度');
   window.scrollTo(0, 0);
 }
 
@@ -217,8 +184,22 @@ async function deleteJob(id) {
   await fetch('/api/jobs/delete', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ id }) });
 }
 
+async function retryJob(id, button) {
+  button.disabled = true;
+  try {
+    const resp = await fetch(`/api/jobs/${id}/retry`, { method: 'POST' });
+    const data = await resp.json();
+    if (!data.ok) showResult('error', data.error);
+  } catch (e) {
+    showResult('error', '请求失败：' + e.message);
+  } finally {
+    button.disabled = false;
+  }
+}
+
 async function deleteDraft(id) {
   await fetch('/api/drafts/delete', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ id }) });
+  if (pendingDraftId === id) pendingDraftId = null;
   loadDrafts();
 }
 
@@ -239,14 +220,13 @@ async function submit() {
   try {
     const resp = await fetch('/api/submit', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ content, date }),
+      body: JSON.stringify({ content, date, draft_id: pendingDraftId }),
     });
     const data = await resp.json();
     if (data.ok) {
       document.getElementById('content').value = '';
-      if (pendingDraftId) { deleteDraft(pendingDraftId); pendingDraftId = null; }
-      markChipDone(date);
-      showResult('success', '已提交');
+      if (pendingDraftId) { pendingDraftId = null; loadDrafts(); }
+      showResult('success', '已提交，整理后会显示实际归档日期');
     } else {
       showResult('error', data.error || '未知错误');
     }
@@ -256,38 +236,38 @@ async function submit() {
 
 function renderJobs(jobs) {
   const box = document.getElementById('jobs');
+  const progress = JSON.stringify(jobs.filter(j => j.result.length || j.status === 'error')
+    .map(j => [j.id, j.result.length, j.status === 'error']));
+  if (progress !== jobProgress) {
+    jobProgress = progress;
+    loadStatus();
+    loadDrafts();
+  }
   if (!jobs.length) { box.innerHTML = ''; return; }
   const open = new Set([...document.querySelectorAll('.job.open')].map(el => el.dataset.id));
-  jobs.forEach(j => {
-    if (j.status === 'done' && Array.isArray(j.result)) {
-      j.result.forEach(r => {
-        if (r.date) markChipDone(r.date);
-      });
-    }
-  });
   box.innerHTML = jobs.map(j => {
-    let st, cls, detail = '';
+    let st, cls;
+    const published = j.result.map(r => `${r.date}（${r.action === 'merged' ? '已合并' : '已发布'}）\n${r.text}`).join('\n\n');
+    const pending = (j.planned_dates || []).slice(j.result.length).join('、');
+    const unpublished = j.unpublished?.map(r => `${r.date}（待发布）\n${r.text}`).join('\n\n');
+    const detail = [j.error, unpublished || (pending && `待发布 ${pending}`), published].filter(Boolean).join('\n\n');
     if (j.status === 'pending' || j.status === 'processing') {
-      st = '处理中'; cls = 'run';
+      st = j.planned_dates?.length ? `发布 ${j.result.length}/${j.planned_dates.length}` : '整理中'; cls = 'run';
     } else if (j.status === 'done') {
       st = j.result.map(r => r.date).filter(Boolean).join(' ') || '完成'; cls = 'ok';
-      detail = j.result.map(r => `${r.date}${r.action === 'merged' ? '（合并）' : ''}\n${r.text}`).join('\n\n');
     } else {
-      st = '失败'; cls = 'err';
-      detail = j.error || '';
+      st = j.retryable ? '发布暂停' : '失败'; cls = 'err';
     }
-    const delBtn = (j.status === 'done' || j.status === 'error')
+    const delBtn = (j.status === 'done' || (j.status === 'error' && !j.retryable))
       ? `<span class="del" onclick="event.stopPropagation(); deleteJob(${j.id})">✕</span>` : '';
     return `<div class="job ${open.has(String(j.id)) ? 'open' : ''}" data-id="${j.id}">
       <div class="head" onclick="this.parentElement.classList.toggle('open')">
         <span class="st ${cls}">${st}</span>
         <span class="snippet">${escapeHtml(j.content.slice(0, 24))}</span>${delBtn}
       </div>
-      <div class="detail">${escapeHtml(detail) || escapeHtml(j.content)}</div>
+      <div class="detail">${escapeHtml(detail) || escapeHtml(j.content)}${j.retryable ? `\n\n<button type="button" onclick="retryJob(${j.id}, this)">继续发布</button>` : ''}</div>
     </div>`;
   }).join('');
-  const hasActive = jobs.some(j => j.status === 'pending' || j.status === 'processing');
-  if (!hasActive) { loadStatus(); loadDrafts(); }
 }
 
 function showResult(type, msg) {
@@ -300,6 +280,9 @@ loadStatus();
 loadDrafts();
 connectWs();
 updateDateWeekday();
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') loadStatus();
+});
 </script>
 </body>
 </html>

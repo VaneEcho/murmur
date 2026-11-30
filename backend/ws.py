@@ -19,7 +19,7 @@ class ConnectionManager:
         if not self.active:
             return
         dead = []
-        for ws in self.active:
+        for ws in tuple(self.active):
             try:
                 await ws.send_json(message)
             except Exception:

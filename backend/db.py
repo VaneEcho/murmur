@@ -48,6 +48,7 @@ def get_conn():
 
 def init_db():
     with get_conn() as conn:
+        conn.execute("BEGIN IMMEDIATE")
         conn.execute(
             "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)"
         )
@@ -62,9 +63,11 @@ def init_db():
             "id INTEGER PRIMARY KEY AUTOINCREMENT, "
             "content TEXT NOT NULL, date TEXT NOT NULL, "
             "status TEXT DEFAULT 'pending', "  # pending | processing | done | error
-            "result TEXT, error TEXT, "
+            "result TEXT, error TEXT, plan TEXT, "
             "created TEXT DEFAULT CURRENT_TIMESTAMP)"
         )
+        if not any(column["name"] == "plan" for column in conn.execute("PRAGMA table_info(jobs)")):
+            conn.execute("ALTER TABLE jobs ADD COLUMN plan TEXT")
         for k, v in DEFAULT_SETTINGS.items():
             conn.execute("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)", (k, v))
         conn.commit()
@@ -110,7 +113,7 @@ def proposal_memo_names() -> set:
     """所有已有提议（不论状态）的 memo_name，用于扫描时跳过。"""
     init_proposals()
     with get_conn() as conn:
-        rows = conn.execute("SELECT memo_name FROM proposals").fetchall()
+        rows = conn.execute("SELECT memo_name FROM proposals WHERE status != 'stale'").fetchall()
     return {r["memo_name"] for r in rows}
 
 
@@ -130,28 +133,54 @@ def get_proposal(proposal_id: int) -> dict | None:
     return dict(row) if row else None
 
 
-def create_job(content: str, date: str) -> int:
+def create_job(content: str, date: str, draft_id: int | None = None) -> int:
     init_db()
     with get_conn() as conn:
+        if draft_id is not None:
+            removed = conn.execute("DELETE FROM drafts WHERE id = ?", (draft_id,))
+            if not removed.rowcount:
+                raise ValueError("这份草稿已被提交或移除")
         cur = conn.execute("INSERT INTO jobs (content, date) VALUES (?, ?)", (content, date))
         conn.commit()
         return cur.lastrowid
 
 
-def update_job(job_id: int, status: str, result: str = None, error: str = None):
+def update_job(job_id: int, status: str, result: str = None, error: str = None, plan: str = None):
     with get_conn() as conn:
         conn.execute(
-            "UPDATE jobs SET status = ?, result = ?, error = ? WHERE id = ?",
-            (status, result, error, job_id),
+            "UPDATE jobs SET status = ?, result = ?, error = ?, plan = COALESCE(?, plan) WHERE id = ?",
+            (status, result, error, plan, job_id),
         )
         conn.commit()
+
+
+def save_failed_job_as_draft(job_id: int, error: str):
+    with get_conn() as conn:
+        conn.execute("INSERT INTO drafts (content, date) SELECT content, date FROM jobs WHERE id = ?", (job_id,))
+        conn.execute("UPDATE jobs SET status = 'error', error = ? WHERE id = ?", (error, job_id))
+        conn.commit()
+
+
+def claim_job_retry(job_id: int) -> dict | None:
+    with get_conn() as conn:
+        row = conn.execute(
+            "UPDATE jobs SET status = 'pending', error = NULL "
+            "WHERE id = ? AND status = 'error' AND plan IS NOT NULL "
+            "RETURNING id, content, date, result, plan",
+            (job_id,),
+        ).fetchone()
+        conn.commit()
+    return dict(row) if row else None
 
 
 def list_jobs(limit: int = 10) -> list:
     init_db()
     with get_conn() as conn:
         rows = conn.execute(
-            "SELECT id, content, date, status, result, error, created FROM jobs ORDER BY id DESC LIMIT ?",
+            "SELECT id, content, date, status, result, error, created, plan, "
+            "status = 'error' AND plan IS NOT NULL AS retryable FROM jobs "
+            "WHERE status IN ('pending', 'processing') OR (status = 'error' AND plan IS NOT NULL) "
+            "OR id IN (SELECT id FROM jobs ORDER BY id DESC LIMIT ?) ORDER BY id DESC",
             (limit,),
         ).fetchall()
     return [dict(r) for r in rows]
@@ -163,28 +192,20 @@ def delete_job(job_id: int):
         conn.commit()
 
 
-def recover_stale_jobs() -> list:
-    """服务重启后，把卡在 pending/processing 的任务标记失败，返回其内容用于转草稿。"""
+def recover_stale_jobs():
+    """重启后保留已有发布进度，尚未生成发布计划的原稿转为草稿。"""
     init_db()
     with get_conn() as conn:
-        rows = conn.execute(
-            "SELECT id, content, date FROM jobs WHERE status IN ('pending', 'processing')"
-        ).fetchall()
-        stale = [dict(r) for r in rows]
         conn.execute(
-            "UPDATE jobs SET status = 'error', error = '服务重启中断，原文已转入草稿' "
+            "INSERT INTO drafts (content, date) SELECT content, date FROM jobs "
+            "WHERE status IN ('pending', 'processing') AND plan IS NULL"
+        )
+        conn.execute(
+            "UPDATE jobs SET status = 'error', error = CASE WHEN plan IS NULL "
+            "THEN '服务重启中断，原文已转入草稿' ELSE '服务重启中断，可以继续发布' END "
             "WHERE status IN ('pending', 'processing')"
         )
         conn.commit()
-    return stale
-
-
-def save_draft(content: str, date: str) -> int:
-    init_db()
-    with get_conn() as conn:
-        cur = conn.execute("INSERT INTO drafts (content, date) VALUES (?, ?)", (content, date))
-        conn.commit()
-        return cur.lastrowid
 
 
 def list_drafts() -> list:
