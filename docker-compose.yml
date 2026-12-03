@@ -4,6 +4,8 @@ services:
     ports:
       - "${MURMUR_PORT:-5330}:8080"
     env_file: .env
+    environment:
+      - TZ=${TZ:-Asia/Shanghai}
     volumes:
       - ./data:/app/data
     restart: unless-stopped

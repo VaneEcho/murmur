@@ -1,10 +1,10 @@
 {
   "name": "Murmur",
   "short_name": "Murmur",
-  "description": "语音口述，AI 整理，存入 Memos",
+  "description": "按日期补写日记，存入 Memos",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#f8f9fa",
+  "background_color": "#f5f7fa",
   "theme_color": "#4f8ef7",
   "icons": [
     { "src": "/static/icon-192.png", "sizes": "192x192", "type": "image/png" },
