@@ -684,16 +684,12 @@ async function saveDiary() {
 
     if (data.action === 'created') {
       const nextDate = findNextMissing(targetDate);
-      if (nextDate) {
-        selectedDate = nextDate;
-        populateEditor();
-        renderCalendar();
-        showResult('success', `已写入 ${shortDate(targetDate)}，切到下一个空缺日 ${shortDate(nextDate)}`);
-      } else {
-        populateEditor();
-        renderCalendar();
-        showResult('success', `已写入 ${shortDate(targetDate)}，本月已全部补齐`);
-      }
+      populateEditor();
+      renderCalendar();
+      showResult(
+        'success',
+        nextDate ? `已写入 ${shortDate(targetDate)}` : `已写入 ${shortDate(targetDate)}，本月已全部补齐`
+      );
     } else {
       populateEditor();
       renderCalendar();
