@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<meta name="theme-color" content="#4f8ef7">
+<meta name="theme-color" content="#18181b">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Murmur">
 <link rel="manifest" href="/static/manifest.json">
@@ -13,133 +13,166 @@
   * { box-sizing: border-box; margin: 0; padding: 0; }
   body {
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-    background: #f5f7fa;
-    color: #1a1a1a;
+    background: #f6f7f9;
+    color: #18181b;
     min-height: 100vh;
     display: flex;
     flex-direction: column;
     align-items: center;
-    padding: 18px 14px 36px;
+    padding: 14px 12px 28px;
   }
   .topbar {
     width: 100%;
-    max-width: 520px;
+    max-width: 500px;
     display: flex;
     align-items: center;
     justify-content: space-between;
-    margin-bottom: 14px;
+    margin-bottom: 10px;
+    padding: 0 2px;
   }
-  .topbar h1 { font-size: 1.35rem; font-weight: 600; letter-spacing: -0.01em; }
-  .topbar a { color: #666; font-size: 0.9rem; text-decoration: none; padding: 6px 10px; border-radius: 8px; }
-  .topbar a:hover { background: #eaeef5; color: #2b6ce6; }
+  .topbar h1 { font-size: 1.2rem; font-weight: 700; letter-spacing: -0.02em; }
+  .top-actions { display: flex; align-items: center; gap: 6px; }
+  .top-btn {
+    border: 1px solid #e4e7ec;
+    background: #fff;
+    color: #52525b;
+    font-size: 0.82rem;
+    font-weight: 500;
+    padding: 5px 10px;
+    border-radius: 8px;
+    text-decoration: none;
+    cursor: pointer;
+    line-height: 1.4;
+  }
+  .top-btn:hover:not(:disabled) { border-color: #cbd5e1; color: #18181b; background: #fafafa; }
+  .top-btn:disabled { opacity: 0.55; cursor: default; }
 
   .card {
     background: #fff;
-    border-radius: 16px;
-    padding: 16px;
+    border: 1px solid #e8ebf0;
+    border-radius: 14px;
+    padding: 14px;
     width: 100%;
-    max-width: 520px;
-    box-shadow: 0 2px 12px rgba(0,0,0,0.06);
-    margin-bottom: 14px;
+    max-width: 500px;
+    box-shadow: 0 1px 4px rgba(15, 23, 42, 0.04);
+    margin-bottom: 12px;
   }
 
   .cal-head {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    margin-bottom: 8px;
+    gap: 8px;
+    margin-bottom: 10px;
   }
-  .cal-nav {
-    border: 1px solid #e5e8ef;
+  .cal-left {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .icon-btn {
+    border: 1px solid #e8ebf0;
     background: #fff;
-    color: #444;
-    width: 34px;
-    height: 34px;
-    border-radius: 10px;
-    font-size: 1.05rem;
+    color: #52525b;
+    width: 30px;
+    height: 30px;
+    border-radius: 8px;
+    font-size: 1rem;
     cursor: pointer;
     display: inline-flex;
     align-items: center;
     justify-content: center;
+    line-height: 1;
   }
-  .cal-nav:hover:not(:disabled) { border-color: #4f8ef7; color: #4f8ef7; }
-  .cal-nav:disabled { opacity: 0.35; cursor: default; }
+  .icon-btn:hover:not(:disabled) { border-color: #cbd5e1; color: #18181b; background: #f8fafc; }
+  .icon-btn:disabled { opacity: 0.3; cursor: default; }
+
   .cal-title {
-    font-size: 1rem;
+    font-size: 0.95rem;
     font-weight: 600;
     cursor: pointer;
-    padding: 4px 10px;
+    padding: 4px 8px;
     border-radius: 8px;
+    white-space: nowrap;
   }
-  .cal-title:hover { background: #f2f5fa; }
+  .cal-title:hover { background: #f3f4f6; }
 
-  .cal-stats {
-    font-size: 0.84rem;
-    color: #666;
-    text-align: center;
-    margin-bottom: 12px;
-    min-height: 1.2em;
+  .cal-pill {
+    font-size: 0.78rem;
+    font-weight: 500;
+    padding: 4px 10px;
+    border-radius: 999px;
+    border: none;
+    white-space: nowrap;
+    line-height: 1.4;
   }
-  .cal-stats a { color: #4f8ef7; text-decoration: none; font-weight: 500; }
+  .cal-pill.loading { background: #f3f4f6; color: #71717a; }
+  .cal-pill.missing { background: #fff7eb; color: #b06000; cursor: pointer; }
+  .cal-pill.missing:hover { background: #ffedd5; }
+  .cal-pill.complete { background: #eaf6ee; color: #1f6b3e; }
+  .cal-pill.setup { background: #eff6ff; color: #2563eb; text-decoration: none; }
 
   .weekdays {
     display: grid;
     grid-template-columns: repeat(7, 1fr);
-    gap: 6px;
-    margin-bottom: 6px;
+    gap: 5px;
+    margin-bottom: 5px;
     text-align: center;
-    font-size: 0.75rem;
-    color: #999;
+    font-size: 0.72rem;
+    color: #9ca3af;
+    font-weight: 500;
   }
   .cal-grid {
     display: grid;
     grid-template-columns: repeat(7, 1fr);
-    gap: 6px;
+    gap: 5px;
   }
   .day-cell {
     position: relative;
-    height: 38px;
-    border: 1px solid transparent;
-    border-radius: 10px;
-    font-size: 0.88rem;
+    height: 34px;
+    border: none;
+    border-radius: 9px;
+    font-size: 0.85rem;
     font-weight: 500;
     cursor: pointer;
     display: flex;
     align-items: center;
     justify-content: center;
     background: transparent;
-    transition: background 0.15s, border-color 0.15s, color 0.15s;
+    transition: background 0.12s, color 0.12s, box-shadow 0.12s;
   }
   .day-cell.empty { cursor: default; }
-  .day-cell.future { color: #ccc; background: #fafafa; cursor: default; }
-  .day-cell.missing { background: #fff3e0; color: #a86200; }
-  .day-cell.missing:hover { background: #ffe5bf; }
-  .day-cell.written { background: #edf7f0; color: #236b43; }
-  .day-cell.written:hover { background: #dbf0e1; }
+  .day-cell.future { color: #c8cdd5; background: #fafafa; cursor: default; }
+  .day-cell.missing { background: #fff7eb; color: #b06000; }
+  .day-cell.missing:hover { background: #ffedd5; }
+  .day-cell.written { background: #eaf6ee; color: #1f6b3e; }
+  .day-cell.written:hover { background: #d7efe0; }
+  .day-cell.today { box-shadow: inset 0 0 0 1.5px #3b82f6; }
   .day-cell.selected {
-    background: #4f8ef7 !important;
+    background: #18181b !important;
     color: #fff !important;
     font-weight: 600;
   }
-  .day-cell.today::after {
+  .day-cell.selected.today { box-shadow: inset 0 0 0 1.5px #60a5fa; }
+  .day-cell.selected::after {
     content: "";
     position: absolute;
     bottom: 4px;
     width: 4px;
     height: 4px;
     border-radius: 50%;
-    background: currentColor;
-    opacity: 0.75;
   }
+  .day-cell.selected.written::after { background: #4ade80; }
+  .day-cell.selected.missing::after { background: #fbbf24; }
   .day-cell.has-draft::before {
     content: "";
     position: absolute;
     top: 4px;
     right: 4px;
-    width: 6px;
-    height: 6px;
+    width: 5px;
+    height: 5px;
     border-radius: 50%;
-    background: #2b6ce6;
+    background: #3b82f6;
   }
   .day-cell.selected.has-draft::before { background: #fff; }
 
@@ -149,117 +182,125 @@
     justify-content: space-between;
     gap: 8px;
     margin-bottom: 10px;
-    flex-wrap: wrap;
   }
   .preview-wrap {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 6px;
     min-width: 0;
+    flex: 1;
     flex-wrap: wrap;
   }
   .header-preview {
-    font-size: 0.9rem;
+    font-size: 0.86rem;
     font-weight: 600;
-    color: #2b4c8c;
-    background: #eef4ff;
-    padding: 4px 10px;
-    border-radius: 8px;
+    color: #1e293b;
+    background: #f1f5f9;
+    padding: 4px 9px;
+    border-radius: 7px;
     word-break: break-all;
   }
   .badge {
-    font-size: 0.76rem;
-    padding: 3px 8px;
+    font-size: 0.74rem;
+    padding: 2px 7px;
     border-radius: 6px;
     font-weight: 500;
+    white-space: nowrap;
   }
-  .badge.missing { background: #fff3e0; color: #a86200; }
-  .badge.written { background: #edf7f0; color: #236b43; }
-  .badge.draft { background: #e8f0fe; color: #1a56db; }
+  .badge.missing { background: #fff7eb; color: #b06000; }
+  .badge.written { background: #eaf6ee; color: #1f6b3e; }
+  .badge.draft { background: #eff6ff; color: #2563eb; }
 
-  input[type="date"] {
-    padding: 6px 10px;
-    border: 1px solid #e0e0e0;
-    border-radius: 8px;
-    font-size: 16px;
-    background: #fff;
-    color: #333;
-    outline: none;
-    max-width: 152px;
+  .day-stepper {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
   }
-  input[type="date"]:focus { border-color: #4f8ef7; }
 
   textarea {
     width: 100%;
-    padding: 12px;
-    border: 1px solid #e0e0e0;
-    border-radius: 12px;
+    padding: 11px 12px;
+    border: 1px solid #e4e7ec;
+    border-radius: 10px;
     font-size: 16px;
-    line-height: 1.65;
-    min-height: 200px;
+    line-height: 1.6;
+    min-height: 160px;
     resize: vertical;
     outline: none;
     font-family: inherit;
+    color: #18181b;
+    background: #fff;
   }
-  textarea:focus { border-color: #4f8ef7; }
+  textarea:focus { border-color: #3b82f6; }
 
-  .draft-bar {
-    display: none;
-    justify-content: flex-end;
-    margin-top: 6px;
+  .editor-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-top: 10px;
   }
-  .draft-bar button {
-    background: none;
-    border: none;
-    color: #888;
-    font-size: 0.8rem;
-    cursor: pointer;
-    padding: 2px 4px;
-    text-decoration: underline;
-  }
-  .draft-bar button:hover { color: #c0392b; }
-
   .submit-btn {
-    width: 100%;
-    margin-top: 12px;
-    padding: 14px;
-    background: #4f8ef7;
+    flex: 1;
+    padding: 12px 16px;
+    background: #18181b;
     color: #fff;
     border: none;
-    border-radius: 12px;
-    font-size: 1rem;
+    border-radius: 10px;
+    font-size: 0.95rem;
     font-weight: 600;
     cursor: pointer;
+    transition: background 0.15s, opacity 0.15s;
   }
-  .submit-btn:hover:not(:disabled) { background: #3a7ae0; }
-  .submit-btn:disabled { background: #aac6fb; cursor: default; }
+  .submit-btn:hover:not(:disabled) { background: #27272a; }
+  .submit-btn:disabled { background: #e4e7ec; color: #9ca3af; cursor: default; }
+
+  .revert-btn {
+    display: none;
+    background: none;
+    border: 1px solid #e4e7ec;
+    color: #71717a;
+    border-radius: 10px;
+    padding: 12px 14px;
+    font-size: 0.85rem;
+    font-weight: 500;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .revert-btn:hover { color: #c0392b; border-color: #fca5a5; }
 
   #result {
-    margin-top: 12px;
-    padding: 10px 12px;
-    border-radius: 10px;
-    font-size: 0.88rem;
-    line-height: 1.5;
+    margin-top: 10px;
+    padding: 9px 12px;
+    border-radius: 9px;
+    font-size: 0.85rem;
+    line-height: 1.45;
     display: none;
     word-break: break-word;
   }
-  #result.success { background: #edf7f0; color: #236b43; }
-  #result.error { background: #fff0f0; color: #c0392b; }
+  #result.success { background: #eaf6ee; color: #1f6b3e; }
+  #result.error { background: #fef2f2; color: #b91c1c; }
 </style>
 </head>
 <body>
 <div class="topbar">
   <h1>Murmur</h1>
-  <a href="/settings">设置</a>
+  <div class="top-actions">
+    <button type="button" class="top-btn" id="refresh-btn" onclick="refreshAll()">刷新</button>
+    <a class="top-btn" href="/settings">设置</a>
+  </div>
 </div>
 
 <div class="card">
   <div class="cal-head">
-    <button type="button" class="cal-nav" id="prev-month" onclick="shiftMonth(-1)" aria-label="上个月">‹</button>
-    <div class="cal-title" id="cal-title" onclick="jumpToToday()" title="回到本月"></div>
-    <button type="button" class="cal-nav" id="next-month" onclick="shiftMonth(1)" aria-label="下个月">›</button>
+    <div class="cal-left">
+      <button type="button" class="icon-btn" id="prev-month" onclick="shiftMonth(-1)" aria-label="上个月">‹</button>
+      <div class="cal-title" id="cal-title" onclick="jumpToToday()" title="回到本月今天"></div>
+      <button type="button" class="icon-btn" id="next-month" onclick="shiftMonth(1)" aria-label="下个月">›</button>
+    </div>
+    <div id="cal-status"></div>
   </div>
-  <div class="cal-stats" id="cal-stats">加载中…</div>
   <div class="weekdays">
     <span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span><span>日</span>
   </div>
@@ -272,13 +313,16 @@
       <span class="header-preview" id="header-preview"></span>
       <span class="badge missing" id="day-badge">待补写</span>
     </div>
-    <input type="date" id="date-picker" value="{{ today }}" max="{{ today }}" onchange="onDatePickerChange()">
+    <div class="day-stepper">
+      <button type="button" class="icon-btn" id="prev-day" onclick="shiftDay(-1)" aria-label="前一天" title="前一天">‹</button>
+      <button type="button" class="icon-btn" id="next-day" onclick="shiftDay(1)" aria-label="后一天" title="后一天">›</button>
+    </div>
   </div>
   <textarea id="content" placeholder="口述或输入这一天的日记…" oninput="onContentInput()"></textarea>
-  <div class="draft-bar" id="draft-bar">
-    <button type="button" onclick="discardDraft()">放弃本地草稿</button>
+  <div class="editor-foot">
+    <button type="button" class="revert-btn" id="revert-btn" onclick="discardDraft()">还原</button>
+    <button type="button" class="submit-btn" id="save-btn" onclick="saveDiary()" disabled>写入 Memos</button>
   </div>
-  <button type="button" class="submit-btn" id="save-btn" onclick="saveDiary()">写入 Memos</button>
   <div id="result"></div>
 </div>
 
@@ -288,17 +332,21 @@ const CONFIGURED = {{ configured | tojson }};
 let serverToday = {{ today | tojson }};
 let diaryTag = {{ diary_tag | tojson }};
 
-const todayParts = serverToday.split('-').map(Number);
-let todayYear = todayParts[0];
-let todayMonth = todayParts[1];
+const tp0 = serverToday.split('-').map(Number);
+let todayYear = tp0[0];
+let todayMonth = tp0[1];
 let viewYear = todayYear;
 let viewMonth = todayMonth;
 let selectedDate = serverToday;
 let monthDays = {};
+const monthCache = {};
+let isLoadingMonth = false;
+let isSaving = false;
 let toastTimer = null;
 
 function pad2(n) { return String(n).padStart(2, '0'); }
 function formatDate(y, m, d) { return `${y}-${pad2(m)}-${pad2(d)}`; }
+function ymKey(y, m) { return `${y}-${pad2(m)}`; }
 function shortDate(dStr) { return dStr.slice(5).replace('-', '/'); }
 function draftKey(dStr) { return `murmur:draft:${dStr}`; }
 
@@ -309,14 +357,18 @@ function getWeekdayStr(dStr) {
   return isNaN(dt.getTime()) ? '' : WEEKDAYS[dt.getDay()];
 }
 
+function addDays(dStr, delta) {
+  const [y, m, d] = dStr.split('-').map(Number);
+  const dt = new Date(y, m - 1, d + delta);
+  return formatDate(dt.getFullYear(), dt.getMonth() + 1, dt.getDate());
+}
+
 function getDraft(dStr) {
   try { return localStorage.getItem(draftKey(dStr)); } catch (e) { return null; }
 }
-
 function setDraft(dStr, val) {
   try { localStorage.setItem(draftKey(dStr), val); } catch (e) {}
 }
-
 function clearDraft(dStr) {
   try { localStorage.removeItem(draftKey(dStr)); } catch (e) {}
 }
@@ -327,6 +379,19 @@ function hasUnsavedDraft(dStr) {
   const entry = monthDays[dStr];
   const base = entry ? entry.text : '';
   return draft !== base && (draft.trim() !== '' || Boolean(entry));
+}
+
+function findNextMissing(afterDate) {
+  const daysInMonth = new Date(viewYear, viewMonth, 0).getDate();
+  for (let day = 1; day <= daysInMonth; day++) {
+    const dStr = formatDate(viewYear, viewMonth, day);
+    if (dStr > afterDate && dStr <= serverToday && !monthDays[dStr]) return dStr;
+  }
+  for (let day = 1; day <= daysInMonth; day++) {
+    const dStr = formatDate(viewYear, viewMonth, day);
+    if (dStr < afterDate && dStr <= serverToday && !monthDays[dStr]) return dStr;
+  }
+  return null;
 }
 
 function renderCalendar() {
@@ -343,7 +408,6 @@ function renderCalendar() {
     html += '<div class="day-cell empty"></div>';
   }
 
-  let writtenCount = 0;
   let missingCount = 0;
   let eligibleCount = 0;
 
@@ -355,50 +419,56 @@ function renderCalendar() {
 
     if (isFuture) {
       cls.push('future');
-    } else {
-      eligibleCount++;
-      if (entry) {
-        cls.push('written');
-        writtenCount++;
-      } else {
-        cls.push('missing');
-        missingCount++;
-      }
-      if (dStr === selectedDate) cls.push('selected');
-      if (dStr === serverToday) cls.push('today');
-      if (hasUnsavedDraft(dStr)) cls.push('has-draft');
+      html += `<div class="${cls.join(' ')}">${day}</div>`;
+      continue;
     }
 
-    if (isFuture) {
-      html += `<div class="${cls.join(' ')}">${day}</div>`;
+    eligibleCount++;
+    if (entry) {
+      cls.push('written');
     } else {
-      html += `<button type="button" class="${cls.join(' ')}" data-date="${dStr}" onclick="selectDate('${dStr}')">${day}</button>`;
+      cls.push('missing');
+      missingCount++;
     }
+    if (dStr === selectedDate) cls.push('selected');
+    if (dStr === serverToday) cls.push('today');
+    if (hasUnsavedDraft(dStr)) cls.push('has-draft');
+
+    html += `<button type="button" class="${cls.join(' ')}" data-date="${dStr}" onclick="selectDate('${dStr}')">${day}</button>`;
   }
   grid.innerHTML = html;
 
-  const stats = document.getElementById('cal-stats');
+  const statusEl = document.getElementById('cal-status');
   if (!CONFIGURED) {
-    stats.innerHTML = '请先前往 <a href="/settings">设置页</a> 配置 Memos 地址和 Token';
+    statusEl.innerHTML = '<a class="cal-pill setup" href="/settings">先配置 Memos →</a>';
+  } else if (isLoadingMonth) {
+    statusEl.innerHTML = '<span class="cal-pill loading">同步中…</span>';
   } else if (eligibleCount > 0) {
-    stats.textContent = missingCount === 0
-      ? `已写 ${writtenCount} 天 · 本月已全部补齐`
-      : `已写 ${writtenCount} 天 · 空 ${missingCount} 天`;
+    if (missingCount > 0) {
+      statusEl.innerHTML = `<button type="button" class="cal-pill missing" onclick="jumpToNextMissing()">空 ${missingCount} 天 · 去补 →</button>`;
+    } else {
+      statusEl.innerHTML = '<span class="cal-pill complete">本月已齐</span>';
+    }
   } else {
-    stats.textContent = '';
+    statusEl.innerHTML = '';
   }
 }
 
 function updateEditorMeta() {
   const entry = monthDays[selectedDate] || null;
+  const val = document.getElementById('content').value;
+  const trimmed = val.trim();
+  const baseTrimmed = entry ? entry.text.trim() : '';
   const draft = hasUnsavedDraft(selectedDate);
+
   document.getElementById('header-preview').textContent =
     `#${diaryTag} ${selectedDate} ${getWeekdayStr(selectedDate)}`;
+  document.getElementById('next-day').disabled = selectedDate >= serverToday;
 
   const badge = document.getElementById('day-badge');
   if (draft) {
     badge.className = 'badge draft';
-    badge.textContent = '本地草稿';
+    badge.textContent = '草稿';
   } else if (entry) {
     badge.className = 'badge written';
     badge.textContent = entry.tagged ? '已记录' : '老格式';
@@ -407,15 +477,36 @@ function updateEditorMeta() {
     badge.textContent = '待补写';
   }
 
-  document.getElementById('draft-bar').style.display = draft ? 'flex' : 'none';
-  document.getElementById('save-btn').textContent = entry ? '更新日记' : '写入 Memos';
+  document.getElementById('revert-btn').style.display = draft ? 'inline-block' : 'none';
+
+  const saveBtn = document.getElementById('save-btn');
+  if (isSaving) {
+    saveBtn.disabled = true;
+    saveBtn.textContent = '保存中…';
+    return;
+  }
+
+  if (entry) {
+    if (trimmed && trimmed !== baseTrimmed) {
+      saveBtn.textContent = '更新日记';
+      saveBtn.disabled = false;
+    } else if (!trimmed) {
+      saveBtn.textContent = '更新日记';
+      saveBtn.disabled = true;
+    } else {
+      saveBtn.textContent = '已同步';
+      saveBtn.disabled = true;
+    }
+  } else {
+    saveBtn.textContent = '写入 Memos';
+    saveBtn.disabled = !trimmed;
+  }
 }
 
 function populateEditor() {
   const entry = monthDays[selectedDate] || null;
   const draft = getDraft(selectedDate);
   document.getElementById('content').value = draft !== null ? draft : (entry ? entry.text : '');
-  document.getElementById('date-picker').value = selectedDate;
   updateEditorMeta();
 }
 
@@ -429,6 +520,20 @@ async function selectDate(dStr) {
   selectedDate = dStr;
   populateEditor();
   renderCalendar();
+}
+
+async function shiftDay(delta) {
+  const next = addDays(selectedDate, delta);
+  if (next > serverToday) return;
+  await selectDate(next);
+}
+
+function jumpToNextMissing() {
+  const target = findNextMissing(selectedDate);
+  if (target) {
+    selectDate(target);
+    document.getElementById('content').focus();
+  }
 }
 
 function onContentInput() {
@@ -453,17 +558,6 @@ function discardDraft() {
   renderCalendar();
 }
 
-async function onDatePickerChange() {
-  const val = document.getElementById('date-picker').value;
-  if (!val) return;
-  if (val > serverToday) {
-    showResult('error', '只能补写今天或之前的日期');
-    document.getElementById('date-picker').value = selectedDate;
-    return;
-  }
-  await selectDate(val);
-}
-
 async function shiftMonth(delta) {
   let y = viewYear;
   let m = viewMonth + delta;
@@ -478,63 +572,74 @@ async function jumpToToday() {
   await loadMonth(todayYear, todayMonth, serverToday);
 }
 
-async function loadMonth(year, month, nextSelected) {
+async function loadMonth(year, month, nextSelected, forceRefresh = false) {
   viewYear = year;
   viewMonth = month;
   if (nextSelected) selectedDate = nextSelected;
-  monthDays = {};
+
+  const key = ymKey(year, month);
+  if (!forceRefresh && monthCache[key]) {
+    monthDays = monthCache[key];
+    isLoadingMonth = false;
+    renderCalendar();
+    populateEditor();
+    return;
+  }
+
+  monthDays = monthCache[key] || {};
+  isLoadingMonth = CONFIGURED;
   renderCalendar();
   populateEditor();
 
   if (!CONFIGURED) return;
-  const stats = document.getElementById('cal-stats');
-  stats.textContent = '加载中…';
+
   try {
-    const resp = await fetch(`/api/month?year=${year}&month=${month}`);
+    const url = `/api/month?year=${year}&month=${month}${forceRefresh ? '&refresh=1' : ''}`;
+    const resp = await fetch(url);
     const data = await resp.json();
+    isLoadingMonth = false;
+
     if (!data.ok) {
-      stats.textContent = data.error || '加载失败';
+      renderCalendar();
+      showResult('error', data.error || '加载失败');
       return;
     }
+
     serverToday = data.today;
     const tp = serverToday.split('-').map(Number);
     todayYear = tp[0];
     todayMonth = tp[1];
     diaryTag = data.tag || diaryTag;
     monthDays = data.days || {};
-    document.getElementById('date-picker').max = serverToday;
-    renderCalendar();
-    populateEditor();
+    monthCache[key] = monthDays;
+
+    if (viewYear === year && viewMonth === month) {
+      renderCalendar();
+      populateEditor();
+    }
   } catch (e) {
-    stats.textContent = '加载失败：' + e.message;
+    isLoadingMonth = false;
+    renderCalendar();
+    showResult('error', '加载失败：' + e.message);
   }
 }
 
-function findNextMissing(afterDate) {
-  const daysInMonth = new Date(viewYear, viewMonth, 0).getDate();
-  for (let day = 1; day <= daysInMonth; day++) {
-    const dStr = formatDate(viewYear, viewMonth, day);
-    if (dStr > afterDate && dStr <= serverToday && !monthDays[dStr]) return dStr;
-  }
-  for (let day = 1; day <= daysInMonth; day++) {
-    const dStr = formatDate(viewYear, viewMonth, day);
-    if (dStr < afterDate && dStr <= serverToday && !monthDays[dStr]) return dStr;
-  }
-  return null;
+async function refreshAll() {
+  const btn = document.getElementById('refresh-btn');
+  btn.disabled = true;
+  Object.keys(monthCache).forEach(k => delete monthCache[k]);
+  await loadMonth(viewYear, viewMonth, selectedDate, true);
+  btn.disabled = false;
 }
 
 async function saveDiary() {
   const text = document.getElementById('content').value.trim();
-  if (!text) {
-    showResult('error', '内容不能为空');
-    return;
-  }
+  if (!text || isSaving) return;
 
   const targetDate = selectedDate;
   const entry = monthDays[targetDate] || null;
-  const btn = document.getElementById('save-btn');
-  btn.disabled = true;
-  btn.textContent = '保存中…';
+  isSaving = true;
+  updateEditorMeta();
 
   try {
     const resp = await fetch('/api/save', {
@@ -551,18 +656,19 @@ async function saveDiary() {
 
     if (resp.status === 409 && data.existing) {
       monthDays[targetDate] = data.existing;
+      monthCache[ymKey(viewYear, viewMonth)] = monthDays;
       setDraft(targetDate, document.getElementById('content').value);
+      isSaving = false;
       updateEditorMeta();
       renderCalendar();
       showResult('error', data.error || '当天已有日记');
-      btn.disabled = false;
       return;
     }
 
     if (!data.ok) {
-      showResult('error', data.error || '保存失败');
-      btn.disabled = false;
+      isSaving = false;
       updateEditorMeta();
+      showResult('error', data.error || '保存失败');
       return;
     }
 
@@ -573,6 +679,8 @@ async function saveDiary() {
       text: data.text,
       tagged: true,
     };
+    monthCache[ymKey(viewYear, viewMonth)] = monthDays;
+    isSaving = false;
 
     if (data.action === 'created') {
       const nextDate = findNextMissing(targetDate);
@@ -580,7 +688,7 @@ async function saveDiary() {
         selectedDate = nextDate;
         populateEditor();
         renderCalendar();
-        showResult('success', `已写入 ${shortDate(targetDate)}，已切到下一个空缺日 ${shortDate(nextDate)}`);
+        showResult('success', `已写入 ${shortDate(targetDate)}，切到下一个空缺日 ${shortDate(nextDate)}`);
       } else {
         populateEditor();
         renderCalendar();
@@ -592,10 +700,10 @@ async function saveDiary() {
       showResult('success', `已更新 ${shortDate(targetDate)}`);
     }
   } catch (e) {
+    isSaving = false;
+    updateEditorMeta();
     showResult('error', '请求失败：' + e.message);
   }
-  btn.disabled = false;
-  updateEditorMeta();
 }
 
 function showResult(type, msg) {
@@ -605,9 +713,16 @@ function showResult(type, msg) {
   el.style.display = 'block';
   el.textContent = msg;
   if (type === 'success') {
-    toastTimer = setTimeout(() => { el.style.display = 'none'; }, 4000);
+    toastTimer = setTimeout(() => { el.style.display = 'none'; }, 3500);
   }
 }
+
+document.getElementById('content').addEventListener('keydown', (e) => {
+  if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+    e.preventDefault();
+    saveDiary();
+  }
+});
 
 loadMonth(viewYear, viewMonth, serverToday);
 </script>

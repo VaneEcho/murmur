@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import os
+from contextlib import asynccontextmanager
 from datetime import date as date_cls
 
 from fastapi import FastAPI, Form, Request
@@ -14,13 +15,22 @@ from backend.config import get_timezone, load_config, local_today, save_config
 from backend.diary import format_diary
 from backend.memos import (
     check_connection,
-    create_memo,
+    close_memos_session,
+    create_memo_cached,
     fetch_month_diaries,
     find_diary_by_date,
-    update_memo,
+    reset_memos_state,
+    update_memo_cached,
 )
 
-app = FastAPI()
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    yield
+    await close_memos_session()
+
+
+app = FastAPI(lifespan=lifespan)
 _root = os.path.join(os.path.dirname(__file__), "..")
 templates = Jinja2Templates(directory=os.path.join(_root, "frontend", "templates"))
 app.mount("/static", StaticFiles(directory=os.path.join(_root, "frontend", "static")), name="static")
@@ -120,6 +130,7 @@ async def save_settings_post(
             "diary_tag": diary_tag.strip().lstrip("#") or "日记",
         }
     )
+    await reset_memos_state()
     return templates.TemplateResponse(
         "settings.html",
         {
@@ -133,7 +144,7 @@ async def save_settings_post(
 
 
 @app.get("/api/month")
-async def api_month(year: int | None = None, month: int | None = None):
+async def api_month(year: int | None = None, month: int | None = None, refresh: bool = False):
     cfg = load_config()
     if err := _config_error(cfg):
         return JSONResponse({"ok": False, "error": err}, status_code=400)
@@ -153,6 +164,7 @@ async def api_month(year: int | None = None, month: int | None = None):
             target_year,
             target_month,
             tz,
+            force_refresh=refresh,
         )
     except Exception as e:
         return JSONResponse({"ok": False, "error": f"读取 Memos 失败：{e}"}, status_code=500)
@@ -222,14 +234,16 @@ async def api_save(request: Request):
 
     try:
         if memo_name:
-            target_date = date_str if (fix_time and date_str != str(local_today(tz))) else None
-            await update_memo(
+            await update_memo_cached(
                 memo_name,
                 full_content,
+                text,
                 cfg["memos_url"],
                 cfg["memos_token"],
-                display_date=target_date,
-                tz=tz,
+                tag,
+                date_str,
+                fix_time,
+                tz,
             )
             return JSONResponse(
                 {
@@ -254,8 +268,14 @@ async def api_save(request: Request):
                 status_code=409,
             )
 
-        memo = await create_memo(
-            full_content, cfg["memos_url"], cfg["memos_token"], date_str, tz
+        memo = await create_memo_cached(
+            full_content,
+            text,
+            cfg["memos_url"],
+            cfg["memos_token"],
+            tag,
+            date_str,
+            tz,
         )
         return JSONResponse(
             {

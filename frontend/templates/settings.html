@@ -8,45 +8,57 @@
   * { box-sizing: border-box; margin: 0; padding: 0; }
   body {
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-    background: #f5f7fa;
-    color: #1a1a1a;
+    background: #f6f7f9;
+    color: #18181b;
     min-height: 100vh;
     display: flex;
     flex-direction: column;
     align-items: center;
-    padding: 20px 14px;
+    padding: 14px 12px 28px;
   }
   .topbar {
     width: 100%;
-    max-width: 520px;
+    max-width: 500px;
     display: flex;
     align-items: center;
     justify-content: space-between;
-    margin-bottom: 14px;
+    margin-bottom: 10px;
+    padding: 0 2px;
   }
-  .topbar h1 { font-size: 1.35rem; font-weight: 600; }
-  .topbar a { color: #666; font-size: 0.9rem; text-decoration: none; padding: 6px 10px; border-radius: 8px; }
-  .topbar a:hover { background: #eaeef5; color: #2b6ce6; }
+  .topbar h1 { font-size: 1.2rem; font-weight: 700; }
+  .topbar a {
+    border: 1px solid #e4e7ec;
+    background: #fff;
+    color: #52525b;
+    font-size: 0.82rem;
+    font-weight: 500;
+    padding: 5px 10px;
+    border-radius: 8px;
+    text-decoration: none;
+  }
+  .topbar a:hover { border-color: #cbd5e1; color: #18181b; background: #fafafa; }
 
   .card {
     background: #fff;
-    border-radius: 16px;
-    padding: 20px;
+    border: 1px solid #e8ebf0;
+    border-radius: 14px;
+    padding: 18px;
     width: 100%;
-    max-width: 520px;
-    box-shadow: 0 2px 12px rgba(0,0,0,0.06);
+    max-width: 500px;
+    box-shadow: 0 1px 4px rgba(15, 23, 42, 0.04);
   }
-  label { display: block; font-size: 0.85rem; color: #555; margin-bottom: 6px; }
+  label { display: block; font-size: 0.84rem; color: #52525b; margin-bottom: 6px; font-weight: 500; }
   input[type="text"], input[type="url"], input[type="password"] {
     width: 100%;
     padding: 10px 12px;
-    border: 1px solid #e0e0e0;
+    border: 1px solid #e4e7ec;
     border-radius: 10px;
     font-size: 16px;
     margin-bottom: 14px;
     outline: none;
+    color: #18181b;
   }
-  input:focus { border-color: #4f8ef7; }
+  input:focus { border-color: #3b82f6; }
 
   .secret-field { position: relative; margin-bottom: 14px; }
   .secret-field input { margin-bottom: 0; padding-right: 76px; }
@@ -56,43 +68,43 @@
     top: 50%;
     transform: translateY(-50%);
     font-size: 0.75rem;
-    color: #888;
+    color: #71717a;
     pointer-events: none;
   }
-  .hint { font-size: 0.8rem; color: #888; margin: -8px 0 14px; }
+  .hint { font-size: 0.8rem; color: #71717a; margin: -8px 0 14px; }
 
   button {
     width: 100%;
-    padding: 13px;
-    background: #4f8ef7;
+    padding: 12px;
+    background: #18181b;
     color: #fff;
     border: none;
-    border-radius: 12px;
-    font-size: 1rem;
+    border-radius: 10px;
+    font-size: 0.95rem;
     font-weight: 600;
     cursor: pointer;
   }
-  button:hover:not(:disabled) { background: #3a7ae0; }
-  button:disabled { opacity: 0.6; cursor: default; }
+  button:hover:not(:disabled) { background: #27272a; }
+  button:disabled { opacity: 0.55; cursor: default; }
   button.minor {
     background: #fff;
-    color: #4f8ef7;
-    border: 1px dashed #9bbdf5;
-    font-size: 0.9rem;
+    color: #3b82f6;
+    border: 1px dashed #93c5fd;
+    font-size: 0.88rem;
     padding: 10px;
     margin-bottom: 10px;
     font-weight: 500;
   }
-  button.minor:hover:not(:disabled) { background: #f2f7ff; }
+  button.minor:hover:not(:disabled) { background: #eff6ff; }
 
   #test-result { font-size: 0.85rem; margin-bottom: 14px; min-height: 1.2em; }
   .toast {
-    margin-top: 14px;
-    padding: 11px 14px;
-    border-radius: 10px;
-    background: #edf7f0;
-    color: #236b43;
-    font-size: 0.9rem;
+    margin-top: 12px;
+    padding: 10px 12px;
+    border-radius: 9px;
+    background: #eaf6ee;
+    color: #1f6b3e;
+    font-size: 0.88rem;
     display: {% if saved %}block{% else %}none{% endif %};
   }
 </style>
@@ -151,14 +163,14 @@ async function testConnection() {
     const data = await resp.json();
     if (data.ok) {
       out.textContent = '连接正常 ✓';
-      out.style.color = '#236b43';
+      out.style.color = '#1f6b3e';
     } else {
       out.textContent = '连接失败：' + (data.error || '未知错误');
-      out.style.color = '#c0392b';
+      out.style.color = '#b91c1c';
     }
   } catch (e) {
     out.textContent = '请求失败：' + e.message;
-    out.style.color = '#c0392b';
+    out.style.color = '#b91c1c';
   }
   btn.disabled = false;
   btn.textContent = '测试连接';
